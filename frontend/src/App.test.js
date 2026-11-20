@@ -1,0 +1,404 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { memoryStorage } from "./test-utils/memory-storage.js";
+
+vi.mock("./lib/api.js", () => ({
+    getBackends: vi.fn(),
+    createImage: vi.fn(),
+    createVideo: vi.fn(),
+    cancelImage: vi.fn(),
+    cancelVideo: vi.fn(),
+    getImageProgress: vi.fn(),
+    getVideoProgress: vi.fn(),
+    fetchVideoBlob: vi.fn(),
+    rewritePrompt: vi.fn(),
+    promptFromImages: vi.fn(),
+    unloadBackends: vi.fn(),
+}));
+vi.mock("./lib/db.js", () => ({
+    getGenerations: vi.fn(async () => []),
+    addGeneration: vi.fn(async () => 1),
+    deleteGeneration: vi.fn(async () => {}),
+    clearHistory: vi.fn(async () => {}),
+}));
+vi.mock("./lib/media-bin.svelte.js", () => ({
+    addDataUrl: () => ({ id: "x" }),
+    getEntries: () => [],
+    getEntry: () => null,
+    has: () => true,
+    importHistoryImage: vi.fn(),
+    initMediaBin: async () => {},
+    isReady: () => true,
+    readImageFiles: async () => [],
+    resolve: (ids) => ids.map((id) => `data:test/${id}`),
+    setTrayIds: () => {},
+}));
+vi.mock("./lib/sounds.js", () => ({ playCue: vi.fn() }));
+vi.mock("./lib/video.js", () => ({
+    POSTER_PLACEHOLDER: "data:placeholder",
+    capturePoster: vi.fn(async () => "data:image/jpeg;base64,POSTER"),
+}));
+// The bin has its own storage; it is irrelevant to generation flow.
+vi.mock("./components/MediaBin.svelte", async () => ({
+    default: (await import("./test-utils/Empty.svelte")).default,
+}));
+
+import App from "./App.svelte";
+import * as api from "./lib/api.js";
+import * as db from "./lib/db.js";
+import { playCue } from "./lib/sounds.js";
+
+const capabilities = {
+    qwenimage21: {
+        media: "image",
+        cfg: false,
+        seed: true,
+        steps: true,
+        negative_prompt: false,
+        schedulers: [],
+    },
+    minimaxh3video: {
+        media: "video",
+        cfg: false,
+        seed: true,
+        steps: true,
+        negative_prompt: false,
+        schedulers: [],
+    },
+};
+
+const clip = new Blob(["clip"], { type: "video/mp4" });
+
+// A promise the test settles by hand, to hold a generation "in flight".
+function deferred() {
+    let resolve, reject;
+    const promise = new Promise((res, rej) => ((resolve = res), (reject = rej)));
+    return { promise, resolve, reject };
+}
+
+// End an in-flight generation the way a user abort does, so its progress
+// timer stops instead of polling into the next test.
+async function finish(inFlight) {
+    inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+    await waitFor(() =>
+        expect(screen.getByRole("button", { name: /generate video/i })).toBeTruthy(),
+    );
+}
+
+beforeEach(() => {
+    vi.stubGlobal("localStorage", memoryStorage());
+    URL.createObjectURL = vi.fn(() => "blob:app-test");
+    URL.revokeObjectURL = vi.fn();
+    HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
+    api.getBackends.mockResolvedValue({
+        default: "qwenimage21",
+        backends: ["minimaxh3video", "qwenimage21"],
+        capabilities,
+    });
+    api.createVideo.mockResolvedValue({
+        created: 1700000000,
+        data: [{ url: "/videos/files/vid_1.mp4", mime_type: "video/mp4", fps: 24 }],
+    });
+    api.fetchVideoBlob.mockResolvedValue(clip);
+    api.cancelVideo.mockResolvedValue({});
+    api.cancelImage.mockResolvedValue({});
+    api.getVideoProgress.mockResolvedValue({
+        n: 1,
+        image_index: 0,
+        step: 0,
+        total_steps: 0,
+    });
+    api.getImageProgress.mockResolvedValue({
+        n: 1,
+        image_index: 0,
+        step: 0,
+        total_steps: 0,
+    });
+});
+afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.clearAllMocks();
+});
+
+async function openApp() {
+    const utils = render(App);
+    await waitFor(() =>
+        expect(utils.container.querySelector(".model-pick select")).not.toBeNull(),
+    );
+    const select = utils.container.querySelector(".model-pick select");
+    return { ...utils, select };
+}
+
+async function submitVideo(utils, prompt = "a cat surfing") {
+    await fireEvent.change(utils.select, { target: { value: "minimaxh3video" } });
+    await fireEvent.input(screen.getByPlaceholderText(/describe the scene/i), {
+        target: { value: prompt },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /generate video/i }));
+}
+
+describe("App · loading", () => {
+    it("asks for image and video backends and offers both", async () => {
+        const { container } = await openApp();
+
+        expect(api.getBackends).toHaveBeenCalledTimes(1);
+        const groups = [...container.querySelectorAll(".model-pick optgroup")];
+        expect(groups.map((g) => g.label)).toEqual(["image", "video"]);
+    });
+});
+
+describe("App · video generation", () => {
+    it("submits through the video API, then stores the clip and its poster", async () => {
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        expect(api.createImage).not.toHaveBeenCalled();
+        const [body] = api.createVideo.mock.calls[0];
+        expect(body).toMatchObject({
+            prompt: "a cat surfing",
+            model: "minimaxh3video",
+            size: "864x480",
+            seconds: 3,
+            images: [],
+        });
+        expect(typeof body.request_id).toBe("string");
+        expect(typeof body.seed).toBe("number");
+        expect(api.fetchVideoBlob).toHaveBeenCalledWith(
+            "/videos/files/vid_1.mp4",
+            expect.anything(),
+        );
+
+        const [record] = db.addGeneration.mock.calls[0];
+        expect(record).toMatchObject({
+            kind: "video",
+            prompt: "a cat surfing",
+            model: "minimaxh3video",
+            size: "864x480",
+            seconds: 3,
+            seed: body.seed,
+            keyframeCount: 0,
+            created: 1700000000,
+            images: [],
+            poster: "data:image/jpeg;base64,POSTER",
+        });
+        expect(record.video.blob).toBe(clip);
+        expect(record.video.fps).toBe(24);
+    });
+
+    it("shows the finished clip in a player and plays the success cue", async () => {
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() =>
+            expect(utils.container.querySelector(".result-panel video")).not.toBeNull(),
+        );
+        expect(playCue).toHaveBeenCalledWith("success");
+    });
+
+    it("counts keyframes in the stored record", async () => {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "x",
+                images: [{ binId: "a" }, { binId: "b" }],
+                settings: { model: "minimaxh3video" },
+            }),
+        );
+        await openApp();
+
+        await fireEvent.click(screen.getByRole("button", { name: /animate/i }));
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalled());
+        expect(api.createVideo.mock.calls[0][0].images).toEqual([
+            "data:test/a",
+            "data:test/b",
+        ]);
+        expect(db.addGeneration.mock.calls[0][0].keyframeCount).toBe(2);
+    });
+
+    it("polls the video progress route while it runs, never the image one", async () => {
+        const inFlight = deferred();
+        api.createVideo.mockReturnValue(inFlight.promise);
+        api.getVideoProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 2,
+            total_steps: 8,
+            phase: "denoising",
+        });
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() => expect(api.getVideoProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        const id = api.createVideo.mock.calls[0][0].request_id;
+        expect(api.getVideoProgress).toHaveBeenCalledWith(id);
+        expect(api.getImageProgress).not.toHaveBeenCalled();
+        await finish(inFlight);
+    });
+
+    it("shows a determinate bar while denoising", async () => {
+        const inFlight = deferred();
+        api.createVideo.mockReturnValue(inFlight.promise);
+        api.getVideoProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 2,
+            total_steps: 8,
+            phase: "denoising",
+        });
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() => expect(screen.getByText(/25%/)).toBeTruthy(), {
+            timeout: 3000,
+        });
+        const bar = utils.container.querySelector('[role="progressbar"]');
+        expect(bar.getAttribute("aria-valuenow")).toBe("25");
+        expect(screen.getByText(/denoising/)).toBeTruthy();
+        await finish(inFlight);
+    });
+
+    it("shows an indeterminate bar with the phase and elapsed time otherwise", async () => {
+        const inFlight = deferred();
+        api.createVideo.mockReturnValue(inFlight.promise);
+        api.getVideoProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 4,
+            total_steps: 4,
+            phase: "decoding",
+        });
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() => expect(screen.getByText(/decoding/)).toBeTruthy(), {
+            timeout: 3000,
+        });
+        const bar = utils.container.querySelector('[role="progressbar"]');
+        expect(bar.hasAttribute("aria-valuenow")).toBe(false);
+        expect(bar.classList.contains("indeterminate")).toBe(true);
+        // Not a misleading "99%": the label carries phase and elapsed m:ss.
+        const label = utils.container.querySelector(".progress-label").textContent;
+        expect(label).not.toContain("%");
+        expect(label).toMatch(/decoding · \d+:\d{2}/);
+        await finish(inFlight);
+    });
+
+    it("cancels through the video route on escape and aborts the request", async () => {
+        const inFlight = deferred();
+        api.createVideo.mockImplementation((_params, signal) => {
+            signal.addEventListener("abort", () =>
+                inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+            return inFlight.promise;
+        });
+        const utils = await openApp();
+        await submitVideo(utils);
+        await waitFor(() => expect(api.createVideo).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(api.cancelVideo).toHaveBeenCalled());
+        expect(api.cancelVideo).toHaveBeenCalledWith(
+            api.createVideo.mock.calls[0][0].request_id,
+        );
+        expect(api.cancelImage).not.toHaveBeenCalled();
+        // An abort is not an error: no message, no error cue, nothing stored.
+        await waitFor(() =>
+            expect(screen.getByRole("button", { name: /generate video/i })).toBeTruthy(),
+        );
+        expect(playCue).not.toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+
+    it("reports a generation error and stores nothing", async () => {
+        api.createVideo.mockRejectedValue(new Error("boom: out of memory"));
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() =>
+            expect(screen.getByRole("alert").textContent).toContain("boom: out of memory"),
+        );
+        expect(playCue).toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+
+    it("reports a failure to fetch the finished file and stores nothing", async () => {
+        api.fetchVideoBlob.mockRejectedValue(new Error("Video not found"));
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() =>
+            expect(screen.getByRole("alert").textContent).toContain("Video not found"),
+        );
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+
+    it("still saves the clip when a poster cannot be captured", async () => {
+        const { capturePoster } = await import("./lib/video.js");
+        capturePoster.mockResolvedValueOnce(null);
+        const utils = await openApp();
+
+        await submitVideo(utils);
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalled());
+        expect(db.addGeneration.mock.calls[0][0].poster).toBeNull();
+    });
+});
+
+describe("App · image generation (unchanged)", () => {
+    it("still uses the image API and image progress route", async () => {
+        const inFlight = deferred();
+        api.createImage.mockReturnValue(inFlight.promise);
+        const utils = await openApp();
+
+        await fireEvent.input(screen.getByPlaceholderText(/prompt here/i), {
+            target: { value: "a fox" },
+        });
+        await fireEvent.click(screen.getByRole("button", { name: /^generate$/i }));
+
+        await waitFor(() => expect(api.getImageProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        expect(api.getVideoProgress).not.toHaveBeenCalled();
+        expect(api.createVideo).not.toHaveBeenCalled();
+        inFlight.resolve({ created: 1, data: [{ b64_json: "AAAA" }] });
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalled());
+        expect(db.addGeneration.mock.calls[0][0].kind).toBeUndefined();
+        expect(db.addGeneration.mock.calls[0][0].images).toEqual([{ b64_json: "AAAA" }]);
+        expect(utils.container.querySelector("video")).toBeNull();
+    });
+
+    it("cancels an image generation through the image route", async () => {
+        api.createImage.mockImplementation(
+            (_params, signal) =>
+                new Promise((_, reject) =>
+                    signal.addEventListener("abort", () =>
+                        reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+                    ),
+                ),
+        );
+        await openApp();
+        await fireEvent.input(screen.getByPlaceholderText(/prompt here/i), {
+            target: { value: "a fox" },
+        });
+        await fireEvent.click(screen.getByRole("button", { name: /^generate$/i }));
+        await waitFor(() => expect(api.createImage).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(api.cancelImage).toHaveBeenCalled());
+        expect(api.cancelVideo).not.toHaveBeenCalled();
+    });
+});

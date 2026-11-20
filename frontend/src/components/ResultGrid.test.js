@@ -1,0 +1,131 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import ResultGrid from "./ResultGrid.svelte";
+
+const videoResult = (overrides = {}) => ({
+    kind: "video",
+    model: "minimaxh3video",
+    prompt: "a cat surfing",
+    size: "864x480",
+    seconds: 3,
+    seed: 11,
+    created: 1700000000,
+    images: [],
+    poster: "data:image/jpeg;base64,POSTER",
+    video: { blob: new Blob(["clip"], { type: "video/mp4" }), fps: 24 },
+    ...overrides,
+});
+
+let urlCounter;
+beforeEach(() => {
+    urlCounter = 0;
+    URL.createObjectURL = vi.fn(() => `blob:fake-${++urlCounter}`);
+    URL.revokeObjectURL = vi.fn();
+    HTMLMediaElement.prototype.play = vi.fn(() => Promise.resolve());
+});
+
+describe("ResultGrid · images (unchanged)", () => {
+    it("still renders a generated image from base64", () => {
+        const { container } = render(ResultGrid, {
+            result: {
+                model: "qwenimage21",
+                prompt: "a fox",
+                created: 1700000000,
+                images: [{ b64_json: "AAAA" }],
+            },
+        });
+
+        const img = container.querySelector(".shot img");
+        expect(img.getAttribute("src")).toBe("data:image/png;base64,AAAA");
+        expect(container.querySelector("video")).toBeNull();
+    });
+});
+
+describe("ResultGrid · video", () => {
+    it("plays the stored file with controls and looping", () => {
+        const { container } = render(ResultGrid, { result: videoResult() });
+
+        const video = container.querySelector("video");
+        expect(video).not.toBeNull();
+        expect(video.getAttribute("src")).toBe("blob:fake-1");
+        expect(video.controls).toBe(true);
+        expect(video.loop).toBe(true);
+        expect(video.playsInline).toBe(true);
+        expect(video.getAttribute("poster")).toBe("data:image/jpeg;base64,POSTER");
+    });
+
+    it("tries to start playback, tolerating a blocked autoplay", async () => {
+        HTMLMediaElement.prototype.play = vi.fn(() =>
+            Promise.reject(new DOMException("blocked", "NotAllowedError")),
+        );
+
+        render(ResultGrid, { result: videoResult() });
+        await Promise.resolve();
+
+        expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    });
+
+    it("offers the clip as an .mp4 download", () => {
+        render(ResultGrid, { result: videoResult() });
+
+        const link = screen.getByRole("link", { name: /download/i });
+        expect(link.getAttribute("href")).toBe("blob:fake-1");
+        expect(link.getAttribute("download")).toBe("ircawp-1700000000.mp4");
+    });
+
+    it("shows model, size, seed and the prompt", () => {
+        const { container } = render(ResultGrid, { result: videoResult() });
+
+        const meta = container.querySelector(".result-meta").textContent;
+        expect(meta).toContain("minimaxh3video");
+        expect(meta).toContain("864x480");
+        expect(meta).toContain("seed 11");
+        expect(container.querySelector(".prompt-line").textContent).toContain(
+            "a cat surfing",
+        );
+    });
+
+    it("reports the real duration and frame size once metadata loads", async () => {
+        const { container } = render(ResultGrid, { result: videoResult() });
+        const video = container.querySelector("video");
+        Object.defineProperty(video, "videoWidth", { value: 864 });
+        Object.defineProperty(video, "videoHeight", { value: 480 });
+        Object.defineProperty(video, "duration", { value: 3.04 });
+
+        await fireEvent(video, new Event("loadedmetadata"));
+
+        expect(container.querySelector(".result-meta").textContent).toContain(
+            "864×480 · 3.04 s · 24 fps",
+        );
+    });
+
+    it("revokes its object URL when the result changes or goes away", async () => {
+        const { rerender, unmount } = render(ResultGrid, {
+            result: videoResult(),
+        });
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+
+        await rerender({ result: videoResult({ created: 1700000001 }) });
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fake-1");
+
+        unmount();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fake-2");
+    });
+
+    it("explains an expired video instead of showing a broken player", () => {
+        const { container } = render(ResultGrid, {
+            result: videoResult({ video: { blob: null, expired: true, fps: 24 } }),
+        });
+
+        expect(container.querySelector("video")).toBeNull();
+        expect(screen.getByText(/no longer stored/i)).toBeTruthy();
+        expect(container.querySelector(".video-expired img").getAttribute("src")).toBe(
+            "data:image/jpeg;base64,POSTER",
+        );
+        expect(container.querySelector(".prompt-line").textContent).toContain(
+            "a cat surfing",
+        );
+        expect(screen.queryByRole("link", { name: /download/i })).toBeNull();
+    });
+});

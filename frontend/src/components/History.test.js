@@ -1,0 +1,137 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from "@testing-library/svelte";
+import { describe, expect, it, vi } from "vitest";
+import History from "./History.svelte";
+import { POSTER_PLACEHOLDER } from "../lib/video.js";
+
+const imageItem = {
+    id: 1,
+    prompt: "a fox",
+    model: "qwenimage21",
+    seed: 3,
+    images: [{ b64_json: "AAAA" }],
+};
+const videoItem = (overrides = {}) => ({
+    id: 2,
+    kind: "video",
+    prompt: "a cat surfing",
+    model: "minimaxh3video",
+    seed: 11,
+    seconds: 3,
+    size: "864x480",
+    images: [],
+    poster: "data:image/jpeg;base64,POSTER",
+    video: { blob: new Blob(["clip"]), fps: 24 },
+    ...overrides,
+});
+
+function mount(items, props = {}) {
+    return render(History, {
+        items,
+        activeId: null,
+        onview: vi.fn(),
+        ondelete: vi.fn(),
+        onclear: vi.fn(),
+        onuseprompt: vi.fn(),
+        onusenegative: vi.fn(),
+        onuseseed: vi.fn(),
+        oncopytobin: vi.fn(),
+        ...props,
+    });
+}
+
+const frames = (container) => [...container.querySelectorAll(".frame")];
+
+describe("History · images (unchanged)", () => {
+    it("renders an image entry from its base64 data", () => {
+        const { container } = mount([imageItem]);
+
+        const [frame] = frames(container);
+        expect(frame.querySelector("img").getAttribute("src")).toBe(
+            "data:image/png;base64,AAAA",
+        );
+        expect(frame.classList.contains("video")).toBe(false);
+    });
+});
+
+describe("History · video entries", () => {
+    it("shows the poster, marks the frame as video and labels the length", () => {
+        const { container } = mount([videoItem()]);
+
+        const [frame] = frames(container);
+        expect(frame.classList.contains("video")).toBe(true);
+        expect(frame.querySelector("img").getAttribute("src")).toBe(
+            "data:image/jpeg;base64,POSTER",
+        );
+        expect(frame.querySelector(".frame-label").textContent).toBe(
+            "minimaxh3video · 3 s",
+        );
+    });
+
+    it("falls back to a placeholder when no poster could be captured", () => {
+        const { container } = mount([videoItem({ poster: null })]);
+
+        expect(frames(container)[0].querySelector("img").getAttribute("src")).toBe(
+            POSTER_PLACEHOLDER,
+        );
+    });
+
+    it("badges a video whose file has been dropped from storage", () => {
+        const { container } = mount([
+            videoItem({ video: { blob: null, expired: true, fps: 24 } }),
+        ]);
+
+        expect(frames(container)[0].querySelector(".frame-badge").textContent).toBe(
+            "expired",
+        );
+    });
+
+    it("does not badge a stored video", () => {
+        const { container } = mount([videoItem()]);
+
+        expect(frames(container)[0].querySelector(".frame-badge")).toBeNull();
+    });
+
+    it("opens the entry when its frame is clicked", async () => {
+        const onview = vi.fn();
+        const item = videoItem();
+        const { container } = mount([item], { onview });
+
+        await fireEvent.click(container.querySelector(".frame-view"));
+
+        expect(onview).toHaveBeenCalledWith(item);
+    });
+
+    it("includes the length and size in the tooltip", () => {
+        const { container } = mount([videoItem()]);
+
+        const title = container.querySelector(".frame-view").getAttribute("title");
+        expect(title).toContain("a cat surfing");
+        expect(title).toContain("Length: 3 s");
+        expect(title).toContain("Size: 864x480");
+    });
+});
+
+describe("History · prompt options menu", () => {
+    async function openMenu(container) {
+        await fireEvent.click(
+            container.querySelector('button[aria-label="prompt options"]'),
+        );
+    }
+
+    it("offers copy-to-media-bin for images", async () => {
+        const { container } = mount([imageItem]);
+        await openMenu(container);
+
+        expect(screen.getByRole("menuitem", { name: /copy to media bin/i })).toBeTruthy();
+    });
+
+    it("omits copy-to-media-bin for videos but keeps prompt and seed", async () => {
+        const { container } = mount([videoItem()]);
+        await openMenu(container);
+
+        expect(screen.queryByRole("menuitem", { name: /copy to media bin/i })).toBeNull();
+        expect(screen.getByRole("menuitem", { name: /use prompt/i })).toBeTruthy();
+        expect(screen.getByRole("menuitem", { name: /use seed/i })).toBeTruthy();
+    });
+});

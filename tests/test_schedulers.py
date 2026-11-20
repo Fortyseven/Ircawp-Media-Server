@@ -182,10 +182,10 @@ class ApiTests(unittest.TestCase):
         self.assertNotIn("negative_prompt", self.build_negative("flux3klein", "blurry"))
 
     def test_declared_families_match_backend_classes(self):
-        from app.backends.flux2klein import flux2klein
-        from app.backends.qwenimage21 import qwenimage21
-        from app.backends.qwenimage21turbo import qwenimage21turbo
-        from app.backends.zimageturbo import zimageturbo
+        from app.backends.image.flux2klein import flux2klein
+        from app.backends.image.qwenimage21 import qwenimage21
+        from app.backends.image.qwenimage21turbo import qwenimage21turbo
+        from app.backends.image.zimageturbo import zimageturbo
 
         classes = {
             "qwenimage21": qwenimage21,

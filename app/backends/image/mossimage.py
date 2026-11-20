@@ -10,8 +10,8 @@ Prompt refinement is handled by the client (ircawp bot).
 This backend receives a final, ready-to-use prompt.
 """
 
-from .MediaBackend import MediaBackend
-from .cpu_mirror import install_fast_offload
+from ..MediaBackend import MediaBackend
+from ..cpu_mirror import install_fast_offload
 
 import importlib.util
 import os
@@ -23,7 +23,7 @@ from huggingface_hub import snapshot_download
 
 BASE_MODEL = "OpenMOSS-Team/MOSS-Image-SFT"
 DEFAULT_GGUF = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
     "models",
     "moss_image_sft_Q4_K_S.gguf",
 )

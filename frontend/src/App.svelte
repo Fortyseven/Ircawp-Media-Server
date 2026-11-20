@@ -6,11 +6,16 @@
     import MediaBin from "./components/MediaBin.svelte";
     import {
         cancelImage,
+        cancelVideo,
         createImage,
+        createVideo,
+        fetchVideoBlob,
         getBackends,
         getImageProgress,
+        getVideoProgress,
         rewritePrompt,
     } from "./lib/api.js";
+    import { capturePoster } from "./lib/video.js";
     import {
         getGenerations,
         addGeneration,
@@ -38,18 +43,44 @@
     let progressTimer = null;
     let requestController = null;
     let activeRequestId = null;
+    // Which kind of generation is running: picks the progress/cancel routes
+    // and how progress is drawn.
+    let activeKind = $state("image");
+    let generationStartedAt = 0;
+    let elapsedSeconds = $state(0);
+    // A video's step bar only means something while denoising; every other
+    // phase (prompt encoding, VAE decode, MP4 encode) is shown as
+    // indeterminate rather than parked at a misleading percentage.
+    const progressIndeterminate = $derived(
+        activeKind === "video" && progressPhase !== "denoising",
+    );
     let promptFormRef = $state(null);
     // Gate the form on media-bin boot only when a legacy draft (raw data
     // URLs) needs migrating first — normal loads render immediately.
     let booted = $state(!hasLegacyImages());
 
-    async function pollProgress(requestId) {
+    function formatElapsed(seconds) {
+        const s = Math.max(0, Math.floor(seconds));
+        return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+    }
+
+    async function pollProgress(requestId, kind) {
+        elapsedSeconds = (Date.now() - generationStartedAt) / 1000;
         try {
-            const p = await getImageProgress(requestId);
+            const p = await (kind === "video"
+                ? getVideoProgress
+                : getImageProgress)(requestId);
+            progressPhase = typeof p.phase === "string" ? p.phase : "";
+            if (kind === "video") {
+                progressPercent =
+                    p.phase === "denoising" && p.total_steps > 0
+                        ? Math.min(99, Math.round((p.step / p.total_steps) * 100))
+                        : 0;
+                return;
+            }
             const perImage = p.total_steps > 0 ? p.step / p.total_steps : 0;
             const percent = ((p.image_index + perImage) / p.n) * 100;
             progressPercent = Math.min(99, Math.round(percent));
-            progressPhase = typeof p.phase === "string" ? p.phase : "";
         } catch {
             // not yet registered server-side, or already finished — ignore
         }
@@ -82,10 +113,12 @@
         refreshHistory();
     });
 
-    function startProgressPolling(requestId) {
+    function startProgressPolling(requestId, kind = "image") {
         progressPercent = 0;
         progressPhase = "";
-        progressTimer = setInterval(() => pollProgress(requestId), 400);
+        elapsedSeconds = 0;
+        generationStartedAt = Date.now();
+        progressTimer = setInterval(() => pollProgress(requestId, kind), 400);
     }
 
     function stopProgressPolling() {
@@ -97,11 +130,48 @@
         if (generating) return;
         error = "";
         generating = true;
-        isRevising = params.rewritePrompt;
+        const isVideo = params.kind === "video";
+        activeKind = isVideo ? "video" : "image";
+        isRevising = !isVideo && params.rewritePrompt;
         const requestId = crypto.randomUUID();
         activeRequestId = requestId;
         requestController = new AbortController();
         try {
+            if (isVideo) {
+                startProgressPolling(requestId, "video");
+                const res = await createVideo(
+                    { ...params, request_id: requestId },
+                    requestController.signal,
+                );
+                stopProgressPolling();
+                const video = res.data[0];
+                // The server keeps only the newest few files and loses them
+                // on restart, so the clip is copied into history now.
+                const blob = await fetchVideoBlob(
+                    video.url,
+                    requestController.signal,
+                );
+                const record = {
+                    kind: "video",
+                    prompt: params.prompt,
+                    model: params.model || defaultBackend,
+                    size: params.size,
+                    seconds: params.seconds,
+                    seed: params.seed,
+                    steps: params.steps,
+                    keyframeCount: params.images.length,
+                    created: res.created,
+                    images: [],
+                    poster: await capturePoster(blob),
+                    video: { blob, fps: video.fps ?? 24 },
+                };
+                await addGeneration(record);
+                results = record;
+                playCue("success");
+                await refreshHistory();
+                return;
+            }
+
             let rewrittenPrompt = params.prompt;
             if (params.rewritePrompt) {
                 try {
@@ -166,7 +236,7 @@
 
     async function handleAbort() {
         const requestId = activeRequestId;
-        await cancelImage(requestId);
+        await (activeKind === "video" ? cancelVideo : cancelImage)(requestId);
         requestController?.abort();
     }
 
@@ -275,20 +345,36 @@
                         {#if !isRevising}
                             <div
                                 class="progress-track"
+                                class:indeterminate={progressIndeterminate}
                                 role="progressbar"
-                                aria-valuenow={progressPercent}
+                                aria-label={activeKind === "video"
+                                    ? "video generation progress"
+                                    : "generation progress"}
+                                aria-valuenow={progressIndeterminate
+                                    ? undefined
+                                    : progressPercent}
                                 aria-valuemin="0"
                                 aria-valuemax="100"
                             >
                                 <div
                                     class="progress-fill"
-                                    style="width: {progressPercent}%"
+                                    style={progressIndeterminate
+                                        ? undefined
+                                        : `width: ${progressPercent}%`}
                                 ></div>
                             </div>
                             <p class="mono dim progress-label">
-                                {progressPercent}%{progressPhase
-                                    ? ` · ${progressPhase}`
-                                    : ""}
+                                {#if progressIndeterminate}
+                                    {progressPhase || "starting"} · {formatElapsed(
+                                        elapsedSeconds,
+                                    )}
+                                {:else}
+                                    {progressPercent}%{progressPhase
+                                        ? ` · ${progressPhase}`
+                                        : ""}{activeKind === "video"
+                                        ? ` · ${formatElapsed(elapsedSeconds)}`
+                                        : ""}
+                                {/if}
                             </p>
                         {/if}
                     </div>

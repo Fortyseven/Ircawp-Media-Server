@@ -83,10 +83,27 @@ async function prune(db) {
     for (const key of oldestKeys) s.delete(key);
 }
 
+// Videos are stored as Blobs (a few MB each, up to ~15 MB for a long clip), so
+// only the newest few keep their file. Older video entries stay in the
+// history with their prompt, seed and poster, flagged `video.expired`.
+export const MAX_VIDEO_BLOBS = 10;
+
+async function pruneVideoBlobs(db) {
+    const s = store(db, "readwrite");
+    const all = await toPromise(s.getAll());
+    const withFile = all
+        .filter((item) => item.kind === "video" && item.video?.blob)
+        .sort((a, b) => b.id - a.id);
+    for (const item of withFile.slice(MAX_VIDEO_BLOBS)) {
+        s.put({ ...item, video: { ...item.video, blob: null, expired: true } });
+    }
+}
+
 export async function addGeneration(record) {
     const db = await openDB();
     const id = await toPromise(store(db, "readwrite").add(record));
     await prune(db);
+    if (record.kind === "video") await pruneVideoBlobs(db);
     return id;
 }
 

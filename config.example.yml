@@ -92,6 +92,28 @@ backends:
         # (e.g. llama-server) can have the card. Default false: the last-used
         # component stays resident, which is a little faster between requests.
         # release_gpu_after_request: true
+    # MiniMax-H3 video (prompt and optional first/last keyframes -> MP4 with
+    # stereo audio). Runs in a stable-diffusion.cpp `sd-server` child process
+    # that this backend starts and stops; see docs/MINIMAXH3VIDEO.md for the
+    # build and the four model files. Served by POST /videos/generations and
+    # listed only for `GET /backends?media=video`. It needs ~16 GB of VRAM resident
+    # (about 19 GB in use at peak), so it cannot share the card with a resident
+    # llama-server.
+    # Relative paths resolve against the server's working directory.
+    minimaxh3video:
+        sd_server: "vendor/stable-diffusion.cpp/build/bin/sd-server"
+        diffusion_model: "models/minimax-h3-video/minimax_h3_fl2va_pruned-Q4_K.gguf"
+        llm: "models/minimax-h3-video/qwen3vl_32b_minimax_h3-Q2_K_M.gguf"
+        vae: "models/minimax-h3-video/minimax_h3_video_vae_fp16.safetensors"
+        audio_vae: "models/minimax-h3-video/minimax_h3_audio_vae_fp32.safetensors"
+        # Defaults when a request omits them (the model snaps size up to
+        # multiples of 32 and frames up to 17k+5; fps is fixed at 24).
+        width: 864
+        height: 480
+        frames: 56
+        steps: 8
+        # Extra sd-server arguments, e.g. to trade speed for VRAM:
+        # server_args: ["--offload-to-cpu"]
     ming_design:
         max_output_size: 1024
         steps: 12

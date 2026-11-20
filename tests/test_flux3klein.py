@@ -44,7 +44,7 @@ class Flux3KleinIntegrationTests(unittest.TestCase):
         return [Image.new("RGB", (kwargs["width"], kwargs["height"]), "teal")]
 
     def backend_class(self):
-        module = importlib.import_module("app.backends.flux3klein")
+        module = importlib.import_module("app.backends.image.flux3klein")
         return getattr(module, "flux3klein")
 
     def backend(self, **overrides):
@@ -164,7 +164,7 @@ class Flux3KleinIntegrationTests(unittest.TestCase):
         self.assertEqual((kwargs["width"], kwargs["height"]), (1024, 576))
 
     def test_progress_bar_reports_each_denoising_step_and_cancellation(self):
-        module = importlib.import_module("app.backends.flux3klein")
+        module = importlib.import_module("app.backends.image.flux3klein")
         progress = {}
         cancellation = Event()
         bar = module._Flux3ProgressBar(
@@ -183,7 +183,7 @@ class Flux3KleinIntegrationTests(unittest.TestCase):
             bar.update()
 
     def test_progress_hook_skips_denoise_leaves_without_progress_bar(self):
-        module = importlib.import_module("app.backends.flux3klein")
+        module = importlib.import_module("app.backends.image.flux3klein")
 
         class Loop:
             sub_blocks = {}

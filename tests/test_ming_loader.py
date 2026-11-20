@@ -16,8 +16,8 @@ from gguf import GGMLQuantizationType as QuantType
 from transformers.modeling_rope_utils import ROPE_INIT_FUNCTIONS
 import transformers.utils.import_utils as import_utils
 
-from app.backends import ming_loader
-from app.backends.ming_loader import (
+from app.backends.image import ming_loader
+from app.backends.image.ming_loader import (
     ExpertBank,
     _llm_target,
     _patch_moe,

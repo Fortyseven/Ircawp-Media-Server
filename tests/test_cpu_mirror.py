@@ -226,7 +226,7 @@ class FastOffloadTests(unittest.TestCase):
 
 class MingEncoderMirrorTests(unittest.TestCase):
     def encoder(self, **overrides):
-        from app.backends.ming_loader import MingEncoder
+        from app.backends.image.ming_loader import MingEncoder
 
         torch.manual_seed(2)
         host = SimpleNamespace(query_tokens_dict=nn.ParameterDict({"a": nn.Parameter(torch.ones(2))}))
@@ -272,7 +272,7 @@ class MingEncoderMirrorTests(unittest.TestCase):
 
 class BackendWiringTests(unittest.TestCase):
     def test_qwen_parks_its_vae_through_the_mirror_when_installed(self):
-        from app.backends.qwenimage21 import qwenimage21
+        from app.backends.image.qwenimage21 import qwenimage21
 
         backend = object.__new__(qwenimage21)
         module = nn.Linear(2, 2)

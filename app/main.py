@@ -4,6 +4,7 @@ ircawp media-server: image generation HTTP service.
 OpenAI-compatible API:
   POST /images/generations  — text-to-image
   POST /images/edits        — image editing
+  POST /videos/generations  — text/keyframe-to-video (MP4, served from /videos/files/)
   POST /prompt/rewrite      — LLM proxy (prompt rewrite / describe images)
 
 LLM inference (prompt rewriting, describe-from-images) is proxied through
@@ -17,6 +18,7 @@ import asyncio
 import base64
 import httpx
 import os
+import re
 import shutil
 import tempfile
 import time
@@ -24,11 +26,12 @@ from contextlib import asynccontextmanager
 from io import BytesIO
 from pathlib import Path
 from threading import Event
-from typing import Optional
+from typing import Literal, Optional
 
 import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from PIL import Image as PILImage
 from rich.console import Console
@@ -44,6 +47,9 @@ from app.models import (
     ImageGenerationRequest,
     ImagesResponse,
     PromptRewriteRequest,
+    Video,
+    VideoGenerationRequest,
+    VideosResponse,
     ensure_divisible_by_16,
     parse_size,
 )
@@ -137,6 +143,33 @@ _TEMP_DIR = Path(tempfile.mkdtemp())
 def _new_temp_file(suffix=".png") -> Path:
     """Create a unique temp file path for a generated image."""
     return _TEMP_DIR / f"img_{time.time_ns()}{suffix}"
+
+
+# Generated videos are too big to inline as base64, so they stay on disk and
+# are served by URL. Only the newest few are kept; the rest are pruned.
+MAX_STORED_VIDEOS = 20
+_VIDEO_NAME = re.compile(r"vid_(\d+)\.mp4")
+
+
+def _video_dir() -> Path:
+    # Created on demand: the shutdown hook removes the whole temp dir.
+    directory = _TEMP_DIR / "videos"
+    directory.mkdir(parents=True, exist_ok=True)
+    return directory
+
+
+def _new_video_file() -> Path:
+    return _video_dir() / f"vid_{time.time_ns()}.mp4"
+
+
+def _prune_videos() -> None:
+    """Delete all but the newest MAX_STORED_VIDEOS stored videos."""
+    stored = sorted(
+        (p for p in _video_dir().iterdir() if _VIDEO_NAME.fullmatch(p.name)),
+        key=lambda p: int(_VIDEO_NAME.fullmatch(p.name).group(1)),
+    )
+    for old in stored[: max(0, len(stored) - MAX_STORED_VIDEOS)]:
+        old.unlink(missing_ok=True)
 
 
 # Cache of backend instances (keeps models in memory across requests)
@@ -233,8 +266,11 @@ def get_backend(backend_id: str):
 
     import importlib
 
+    # Backends live in a subpackage per output kind: app/backends/image/<id>.py
+    # or app/backends/video/<id>.py (module name always equals the backend id).
+    media = "video" if _is_video_backend(backend_id) else "image"
     try:
-        module = importlib.import_module(f"app.backends.{backend_id}")
+        module = importlib.import_module(f"app.backends.{media}.{backend_id}")
     except ModuleNotFoundError as e:
         raise HTTPException(
             status_code=400,
@@ -323,13 +359,50 @@ BACKEND_CAPABILITIES = {
     "fibo2editturbo": {"seed": True, "steps": False},
     # Fixed six-step distilled grid, no guidance or negative prompt.
     "minimaxh3image": {"seed": True, "steps": False},
+    # Video (served by /videos/generations, not /images/*). Distilled and
+    # CFG-free; `media` marks the output kind (default "image").
+    "minimaxh3video": {"seed": True, "media": "video"},
 }
+
+
+def _is_video_backend(backend_id: str) -> bool:
+    return BACKEND_CAPABILITIES.get(backend_id, {}).get("media") == "video"
+
+
+def _reject_video_backend(backend_id: str) -> None:
+    """Image routes would hand a video file to clients expecting PNG bytes."""
+    if _is_video_backend(backend_id):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{backend_id}' is a video backend — use POST /videos/generations",
+        )
+
+
+def _default_video_backend() -> str:
+    """The configured video backend, when exactly one exists."""
+    candidates = [
+        backend_id
+        for backend_id in (CONFIG.get("backends") or {})
+        if _is_video_backend(backend_id)
+    ]
+    if len(candidates) != 1:
+        raise HTTPException(
+            status_code=400,
+            detail="'model' is required: "
+            + (
+                f"choose one of {sorted(candidates)}"
+                if candidates
+                else "no video backend is configured"
+            ),
+        )
+    return candidates[0]
 
 
 def _backend_capabilities(backend_id: str) -> dict:
     """Client-facing capability flags for one backend (see BACKEND_CAPABILITIES)."""
     caps = BACKEND_CAPABILITIES.get(backend_id, {})
     return {
+        "media": caps.get("media", "image"),
         "cfg": "cfg" in caps,
         "cfg_experimental": caps.get("cfg_experimental", False),
         "seed": caps.get("seed", False),
@@ -503,6 +576,8 @@ async def lifespan(app: FastAPI):
     )
     yield
     console.log("[yellow]Media server shutting down")
+    # Release loaded backends so any child process they own (sd-server) goes too.
+    _unload_backends()
     shutil.rmtree(_TEMP_DIR, ignore_errors=True)
 
 
@@ -532,8 +607,15 @@ async def health():
 
 
 @app.get("/backends")
-async def backends():
-    configured = sorted((CONFIG.get("backends") or {}).keys())
+async def backends(media: Literal["image", "video", "all"] = "image"):
+    """Configured backends. Image backends by default, so existing clients never
+    see a model they cannot drive; `?media=video` or `?media=all` widens it."""
+    configured = sorted(
+        backend_id
+        for backend_id in (CONFIG.get("backends") or {})
+        if media == "all"
+        or _backend_capabilities(backend_id)["media"] == media
+    )
     return {
         "default": DEFAULT_BACKEND,
         "backends": configured,
@@ -666,6 +748,7 @@ async def prompt_rewrite(req: PromptRewriteRequest):
     return {"prompt": text}
 
 
+@app.post("/videos/cancellations/{request_id}", status_code=202)
 @app.post("/images/cancellations/{request_id}", status_code=202)
 async def cancel_image_request(request_id: str):
     cancellation_event = _active_cancellations.get(request_id)
@@ -675,6 +758,7 @@ async def cancel_image_request(request_id: str):
     return {"request_id": request_id, "status": "cancelling"}
 
 
+@app.get("/videos/progress/{request_id}")
 @app.get("/images/progress/{request_id}")
 async def get_image_progress(request_id: str):
     progress_state = _active_progress.get(request_id)
@@ -693,6 +777,7 @@ async def images_generations(req: ImageGenerationRequest) -> ImagesResponse:
         raise HTTPException(status_code=400, detail="Prompt is required")
 
     backend_id = req.model or DEFAULT_BACKEND
+    _reject_video_backend(backend_id)
     n = req.n
 
     # Validate n cap
@@ -780,6 +865,119 @@ async def images_generations(req: ImageGenerationRequest) -> ImagesResponse:
         _unregister_progress(req.request_id)
 
 
+# ── POST /videos/generations ────────────────────────────────────
+
+
+@app.post("/videos/generations", response_model=VideosResponse)
+async def videos_generations(req: VideoGenerationRequest) -> VideosResponse:
+    """Create a video (with audio) from a prompt and optional first/last keyframes.
+
+    Like the image routes this holds the request open for the whole generation;
+    poll /videos/progress/{request_id} and cancel via /videos/cancellations/{id}
+    using the `request_id` you supplied. The MP4 is served from the returned URL.
+    """
+    if not req.prompt.strip():
+        raise HTTPException(status_code=400, detail="Prompt is required")
+
+    backend_id = req.model or _default_video_backend()
+    if not _is_video_backend(backend_id):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{backend_id}' is not a video backend — use /images/generations",
+        )
+
+    cancellation_event = _register_cancellation(req.request_id)
+    progress_state = _register_progress(req.request_id, 1)
+    temp_dir = Path(tempfile.mkdtemp())
+    output_file = None
+    _acquire_backend(backend_id)
+    try:
+        try:
+            backend = get_backend(backend_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Backend '{backend_id}' failed to load: {e}")
+            raise HTTPException(status_code=500, detail=f"Backend load failed: {e}")
+
+        keyframes = []
+        for index, img_ref in enumerate(req.images):
+            if not img_ref.image_url:
+                continue
+            keyframe = temp_dir / f"keyframe_{index}.png"
+            keyframe.write_bytes(_decode_image_url(img_ref.image_url))
+            keyframes.append(str(keyframe))
+
+        output_file = str(_new_video_file())
+        extra = {"steps": req.steps} if req.steps is not None else None
+        config = _build_backend_config(
+            backend_id=backend_id,
+            size=req.size,
+            output_size=None,
+            true_cfg_scale=None,
+            seed=req.seed,
+            quality=None,
+            output_file=output_file,
+            extra=extra,
+        )
+        if req.frames is not None:
+            config["frames"] = req.frames
+        elif req.seconds is not None:
+            # A request's length outranks the backend's configured default frames.
+            config.pop("frames", None)
+            config["seconds"] = req.seconds
+        config["cancellation_event"] = cancellation_event
+        config["progress_state"] = progress_state
+
+        console.log(
+            f"[cyan]Generating video with {backend_id}"
+            + (f": {req.prompt}" if req.verbose else "")
+        )
+        try:
+            result = await asyncio.to_thread(
+                backend.execute,
+                prompt=req.prompt.strip(),
+                config=config,
+                media=keyframes,
+            )
+        except GenerationCancelled:
+            Path(output_file).unlink(missing_ok=True)
+            raise HTTPException(status_code=409, detail="Generation cancelled")
+        except Exception as e:
+            console.log(f"[red]Video generation failed: {e}")
+            Path(output_file).unlink(missing_ok=True)
+            raise HTTPException(status_code=500, detail=str(e))
+
+        video_path, final_prompt = result if isinstance(result, tuple) else (result, None)
+        console.log("[green]Generated video")
+        _prune_videos()
+        return VideosResponse(
+            created=int(time.time()),
+            data=[
+                Video(
+                    url=f"/videos/files/{Path(video_path).name}",
+                    revised_prompt=final_prompt,
+                )
+            ],
+        )
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        _release_backend(backend_id)
+        _unregister_cancellation(req.request_id, cancellation_event)
+        _unregister_progress(req.request_id)
+
+
+@app.get("/videos/files/{name}")
+async def get_video_file(name: str):
+    """Serve a generated MP4 by the name in a /videos/generations response."""
+    if not _VIDEO_NAME.fullmatch(name):
+        raise HTTPException(status_code=404, detail="Video not found")
+    path = _video_dir() / name
+    if not path.is_file():
+        raise HTTPException(status_code=404, detail="Video not found")
+    return FileResponse(path, media_type="video/mp4")
+
+
 # ── POST /images/edits ──────────────────────────────────────────
 
 
@@ -795,6 +993,7 @@ async def images_edits(req: ImageEditRequest) -> ImagesResponse:
         )
 
     backend_id = req.model or DEFAULT_BACKEND
+    _reject_video_backend(backend_id)
     n = req.n
 
     if n > 4:

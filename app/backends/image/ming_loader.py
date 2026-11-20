@@ -20,7 +20,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 DEFAULT_CODE_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
     "vendor",
     "ming-image",
 )
@@ -265,7 +265,7 @@ class MingEncoder:
         return parts
 
     def _capture_mirrors(self):
-        from .cpu_mirror import CpuMirror
+        from ..cpu_mirror import CpuMirror
 
         try:
             return [CpuMirror(part) for part in self._parts()]

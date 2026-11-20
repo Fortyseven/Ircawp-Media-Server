@@ -4,7 +4,7 @@ Prompt refinement is handled by the client (ircawp bot).
 This backend receives a final, ready-to-use prompt.
 """
 
-from .MediaBackend import MediaBackend
+from ..MediaBackend import MediaBackend
 
 import torch
 from diffusers import ZImagePipeline

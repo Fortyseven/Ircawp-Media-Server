@@ -9,7 +9,7 @@ Prompt refinement is handled by the client (ircawp bot).
 This backend receives a final, ready-to-use prompt.
 """
 
-from .MediaBackend import MediaBackend
+from ..MediaBackend import MediaBackend
 from .ming_loader import (
     load_encoder,
     load_generator,
@@ -26,7 +26,7 @@ from PIL import Image
 
 
 MODELS_DIR = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
     "models",
     "ming-image",
 )

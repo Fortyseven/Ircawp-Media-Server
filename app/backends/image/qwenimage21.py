@@ -9,8 +9,8 @@ Prompt refinement is handled by the client (ircawp bot).
 This backend receives a final, ready-to-use prompt.
 """
 
-from .MediaBackend import MediaBackend
-from .cpu_mirror import install_fast_offload
+from ..MediaBackend import MediaBackend
+from ..cpu_mirror import install_fast_offload
 
 import os
 import re
@@ -76,7 +76,7 @@ def _load_lora_state_dict(path: str) -> dict:
 
 BASE_MODEL = "Qwen/Qwen-Image-2.1"
 DEFAULT_GGUF = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
     "models",
     "qwen_image_2.1_Q4_K_S.gguf",
 )

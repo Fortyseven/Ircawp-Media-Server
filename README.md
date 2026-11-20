@@ -6,6 +6,7 @@ OpenAI-compatible image generation service. Strictly prompt-in → image-out (no
 
 - `POST /images/generations` — text-to-image generation
 - `POST /images/edits` — image editing with input images plus a text prompt
+- `POST /videos/generations` — text- or keyframe-to-video with generated audio (MP4, served by URL)
 - `GET /health` — health check
 
 ### `POST /images/generations`
@@ -54,9 +55,40 @@ Both endpoints return the same `ImagesResponse`:
 | `data[].b64_json`       | string | Base64-encoded image data                              |
 | `data[].revised_prompt` | string | Revised prompt used (optional, backend-dependent)      |
 
+### `POST /videos/generations`
+
+| Field        | Type              | Description                                                                              |
+| ------------ | ----------------- | ---------------------------------------------------------------------------------------- |
+| `prompt`     | string            | Text description of the video, including any sound you want (required)                   |
+| `model`      | string            | Video backend, e.g. `minimaxh3video` (optional when exactly one is configured)            |
+| `frames`     | int               | Frame count, 5-362 at 24 fps; snapped up to the model's 17k+5 grid                        |
+| `seconds`    | float             | Length in seconds (max 15); alternative to `frames`                                      |
+| `size`       | string            | `WIDTHxHEIGHT`; snapped up to multiples of 32                                            |
+| `steps`      | int               | Inference steps (1-100)                                                                  |
+| `seed`       | int               | Deterministic seed                                                                       |
+| `images`     | array of ImageRef | Optional first, then last, keyframe (base64 data URLs; at most 2)                         |
+| `request_id` | string            | Lets you poll `GET /videos/progress/{id}` and cancel via `POST /videos/cancellations/{id}` |
+
+The request is held open for the whole generation (minutes at full size), like the image routes. The response
+carries a URL, not inline data:
+
+```json
+{
+    "created": 1717689600,
+    "data": [{ "url": "/videos/files/vid_1717689600123456789.mp4", "mime_type": "video/mp4", "fps": 24, "revised_prompt": "..." }]
+}
+```
+
+`GET` that URL for the H.264/AAC MP4. Only the newest 20 videos are kept. Video backends are not listed by
+`GET /backends` unless asked (`?media=video` or `?media=all`), and are rejected by the `/images/*` routes.
+The web UI drives this too: picking a video model in the model list swaps in size and length
+controls and a first/last-frame tray (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md)).
+
 ## Backends
 
 Available backends (set via `model` field or `config.yml`):
+
+- `minimaxh3video` — **video** (served by `/videos/generations`): MiniMax-H3 text/keyframe-to-video with stereo audio, local Q4_K GGUF run through a stable-diffusion.cpp `sd-server` child process; needs ~16 GB of VRAM resident (about 19 GB in use at peak); community license restricts territory and hosted use (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md))
 
 - `qwenimage21` (default) — Qwen-Image-2.1, GGUF 4-bit transformer + 4-bit text encoder, max 1024px (see [docs/QWENIMAGE21.md](docs/QWENIMAGE21.md))
 - `qwenimage21turbo` — Qwen-Image-2.1-Turbo, local Q4_K_S GGUF, eight-step sampling (see [docs/QWENIMAGE21-TURBO.md](docs/QWENIMAGE21-TURBO.md))
@@ -92,4 +124,4 @@ See config.example.yml.
 
 Startup fails if `backend` is missing, null, blank, or not a string. There is no implicit backend fallback.
 
-Generated images are stored in an OS-managed temporary directory and deleted immediately after encoding into the response. Per-backend settings under `backends.<id>` (e.g. `max_output_size`, `steps`, `gguf`) are passed to the backend at load time and with every request; request parameters (`size`, `quality`) override them.
+Generated images are stored in an OS-managed temporary directory and deleted immediately after encoding into the response. Generated videos are too large to inline, so they stay in that directory (newest 20) and are served from `/videos/files/`. Per-backend settings under `backends.<id>` (e.g. `max_output_size`, `steps`, `gguf`) are passed to the backend at load time and with every request; request parameters (`size`, `quality`) override them.

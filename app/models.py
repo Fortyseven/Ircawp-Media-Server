@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 InferenceSteps = Annotated[int, Field(ge=1, le=100)]
@@ -192,6 +192,74 @@ class ImageEditRequest(BaseModel):
     )
 
 
+VIDEO_FPS = 24
+# 17k+5 frame grid: 362 frames (~15.1 s) is the longest clip the model supports.
+MAX_VIDEO_FRAMES = 362
+MAX_VIDEO_SECONDS = 15.0
+
+
+class VideoGenerationRequest(BaseModel):
+    """Request body for POST /videos/generations."""
+
+    request_id: Optional[str] = Field(
+        None, description="Optional identifier used to cancel this request."
+    )
+    prompt: str = Field(
+        ...,
+        min_length=1,
+        max_length=32000,
+        description="Text description of the video, including any audio you want.",
+    )
+    model: Optional[str] = Field(
+        None,
+        description="Video backend to use (e.g. 'minimaxh3video'). Optional when "
+        "exactly one video backend is configured.",
+    )
+    steps: Optional[InferenceSteps] = Field(
+        None, description="Number of inference steps (1-100)."
+    )
+    size: Optional[str] = Field(
+        None,
+        description="Frame size as 'WIDTHxHEIGHT'. The backend snaps it up to "
+        "multiples of 32.",
+    )
+    frames: Optional[int] = Field(
+        None,
+        ge=5,
+        le=MAX_VIDEO_FRAMES,
+        description="Frame count at 24 fps. Snapped up to the model's 17k+5 grid.",
+    )
+    seconds: Optional[float] = Field(
+        None,
+        gt=0,
+        le=MAX_VIDEO_SECONDS,
+        description="Clip length in seconds (alternative to `frames`).",
+    )
+    seed: Optional[int] = Field(
+        None,
+        ge=0,
+        le=4294967295,
+        description="Optional deterministic generation seed.",
+    )
+    images: list[ImageRef] = Field(
+        default_factory=list,
+        max_length=2,
+        description="Optional keyframes as base64 data URLs: the first frame, "
+        "then optionally the last frame.",
+    )
+    user: Optional[str] = Field(None, description="End-user identifier (ignored).")
+    verbose: Optional[bool] = Field(
+        False,
+        description="If true, include the full prompt in server logs. Default: false (privacy-first).",
+    )
+
+    @model_validator(mode="after")
+    def _frames_or_seconds(self):
+        if self.frames is not None and self.seconds is not None:
+            raise ValueError("give either `frames` or `seconds`, not both")
+        return self
+
+
 class PromptRewriteRequest(BaseModel):
     """Request body for POST /prompt/rewrite.
 
@@ -238,6 +306,28 @@ class ImagesResponse(BaseModel):
     )
     data: list[Image] = Field(
         default_factory=list, description="List of generated images."
+    )
+
+
+class Video(BaseModel):
+    """A generated video, served from /videos/files/ as MP4 (H.264 + AAC)."""
+
+    url: str = Field(..., description="Path of the MP4, relative to the server root.")
+    mime_type: str = Field("video/mp4", description="Media type of the file at `url`.")
+    fps: int = Field(VIDEO_FPS, description="Frame rate of the video.")
+    revised_prompt: Optional[str] = Field(
+        None, description="Prompt used for generation."
+    )
+
+
+class VideosResponse(BaseModel):
+    """Response body for POST /videos/generations."""
+
+    created: int = Field(
+        ..., description="Unix timestamp (seconds) when the response was created."
+    )
+    data: list[Video] = Field(
+        default_factory=list, description="List of generated videos."
     )
 
 

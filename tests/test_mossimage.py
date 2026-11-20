@@ -64,11 +64,11 @@ class MossImageBackendTests(unittest.TestCase):
         self.module.MOSSImageScheduler.from_pretrained.return_value = self.scheduler
         self.module_loader = self.enterContext(
             patch(
-                "app.backends.mossimage._load_pipeline_module", return_value=self.module
+                "app.backends.image.mossimage._load_pipeline_module", return_value=self.module
             )
         )
         self.transformer_loader = self.enterContext(
-            patch("app.backends.mossimage._load_gguf_transformer")
+            patch("app.backends.image.mossimage._load_gguf_transformer")
         )
         self.encoder_loader = self.enterContext(
             patch("transformers.AutoModel.from_pretrained")
@@ -81,7 +81,7 @@ class MossImageBackendTests(unittest.TestCase):
         )
         self.snapshot = self.enterContext(
             patch(
-                "app.backends.mossimage.snapshot_download", return_value=str(self.base)
+                "app.backends.image.mossimage.snapshot_download", return_value=str(self.base)
             )
         )
 
@@ -94,7 +94,7 @@ class MossImageBackendTests(unittest.TestCase):
         )
 
     def backend_class(self):
-        module = importlib.import_module("app.backends.mossimage")
+        module = importlib.import_module("app.backends.image.mossimage")
         return getattr(module, "mossimage")
 
     def backend(self, **overrides):
@@ -340,7 +340,7 @@ class TinyTransformer(ModelMixin, ConfigMixin):
 
 class GGUFTransformerLoaderTests(unittest.TestCase):
     def test_quantized_weights_load_and_keep_activations_floating_point(self):
-        from app.backends.mossimage import _load_gguf_transformer
+        from app.backends.image.mossimage import _load_gguf_transformer
 
         with TemporaryDirectory() as directory:
             base = Path(directory)
@@ -384,7 +384,7 @@ class GGUFTransformerLoaderTests(unittest.TestCase):
         torch.testing.assert_close(output.float(), expected, atol=0.5, rtol=0.1)
 
     def test_checkpoint_missing_tensors_is_rejected(self):
-        from app.backends.mossimage import _load_gguf_transformer
+        from app.backends.image.mossimage import _load_gguf_transformer
 
         with TemporaryDirectory() as directory:
             base = Path(directory)

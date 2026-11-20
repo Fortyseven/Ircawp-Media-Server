@@ -13,8 +13,8 @@ import torch
 from diffusers import BriaFibo2Pipeline
 from diffusers.utils import load_image
 
-from .MediaBackend import MediaBackend
-from .cpu_mirror import install_fast_offload
+from ..MediaBackend import MediaBackend
+from ..cpu_mirror import install_fast_offload
 
 
 BASE_MODEL = "briaai/Fibo-2.0-dev"

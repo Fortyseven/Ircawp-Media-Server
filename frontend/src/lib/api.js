@@ -86,6 +86,51 @@ export async function getImageProgress(requestId) {
     return request(`/images/progress/${encodeURIComponent(requestId)}`);
 }
 
+// ── Video ───────────────────────────────────────────────────────
+// Same shape as the image routes: one request held open for the whole
+// generation, progress/cancel keyed by `request_id`. The response carries a
+// URL; the MP4 is fetched separately (fetchVideoBlob).
+
+export async function createVideo(params, signal) {
+    const { request_id, prompt, model, size, seconds, steps, seed, images } =
+        params;
+    const body = clean({
+        request_id,
+        prompt,
+        model,
+        size,
+        seconds,
+        steps,
+        seed,
+    });
+    if (images?.length) {
+        body.images = images.map((url) => ({ image_url: url }));
+    }
+    return postJSON("/videos/generations", body, signal);
+}
+
+export async function cancelVideo(requestId) {
+    return postJSON(`/videos/cancellations/${encodeURIComponent(requestId)}`);
+}
+
+export async function getVideoProgress(requestId) {
+    return request(`/videos/progress/${encodeURIComponent(requestId)}`);
+}
+
+export async function fetchVideoBlob(url, signal) {
+    const res = await fetch(url, { signal });
+    if (!res.ok) {
+        let detail;
+        try {
+            detail = (await res.json())?.detail;
+        } catch {
+            // non-JSON error body
+        }
+        throw new Error(detail ?? `HTTP ${res.status}`);
+    }
+    return res.blob();
+}
+
 // ── LLM proxy (prompt rewriting / describe-images) ─────────────
 // All LLM inference runs server-side (config.yml `llm` section); the
 // browser only sends the raw materials and receives the text back.
@@ -119,8 +164,9 @@ export async function promptFromImages({ images, signal }) {
     return rewritePromptViaBackend({ images, mode: "describe" }, signal);
 }
 
-export async function getBackends() {
-    return request("/backends");
+// The server lists image backends only by default; this UI drives both kinds.
+export async function getBackends(media = "all") {
+    return request(`/backends?media=${encodeURIComponent(media)}`);
 }
 
 export async function unloadBackends() {

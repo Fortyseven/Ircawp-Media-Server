@@ -283,6 +283,12 @@ body {
   overflow: hidden;
 }
 
+/* Keyframe positions past the first two are ignored by the video model. */
+.thumb-caption.unused {
+  color: var(--dim);
+  text-decoration: line-through;
+}
+
 .thumb-del {
   position: absolute;
   top: 2px;
@@ -358,6 +364,31 @@ body {
   margin: 0;
   font-size: 0.72rem;
   color: var(--dim);
+}
+
+/* Video phases with no step count (prompt encode, VAE decode, MP4 encode):
+   a sweeping bar instead of a percentage that would sit still. */
+.progress-track.indeterminate .progress-fill {
+  width: 38%;
+  transition: none;
+  animation: progress-sweep 1.5s ease-in-out infinite;
+}
+
+@keyframes progress-sweep {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(263%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .progress-track.indeterminate .progress-fill {
+    width: 100%;
+    opacity: 0.45;
+    animation: none;
+  }
 }
 
 .empty {
@@ -697,6 +728,45 @@ body {
   object-fit: contain;
 }
 
+.shot video {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  flex: 1;
+  min-height: 0;
+  object-fit: contain;
+  background: #000;
+}
+
+/* A history video whose file has been dropped from storage. */
+.video-expired {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 0.7rem;
+  padding: 1rem;
+  min-height: 0;
+}
+
+.video-expired img {
+  max-width: 100%;
+  min-height: 0;
+  object-fit: contain;
+  border-radius: 6px;
+  opacity: 0.55;
+  filter: grayscale(0.6);
+}
+
+.video-expired p {
+  margin: 0;
+  max-width: 38ch;
+  font-size: 0.72rem;
+  text-align: center;
+  color: var(--dim);
+}
+
 .shot figcaption {
   display: flex;
   justify-content: space-between;
@@ -1032,6 +1102,12 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+/* Video entries are told apart from images at a glance by a play mark. */
+.frame.video .frame-label::before {
+  content: "▶ ";
+  color: var(--amber);
 }
 
 .frame-del {

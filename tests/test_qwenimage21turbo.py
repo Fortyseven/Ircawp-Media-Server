@@ -12,7 +12,7 @@ import numpy as np
 from PIL import Image
 
 from app.backends.MediaBackend import GenerationCancelled
-from app.backends.qwenimage21 import qwenimage21
+from app.backends.image.qwenimage21 import qwenimage21
 
 
 TURBO_MODEL = "Qwen/Qwen-Image-2.1-Turbo"
@@ -79,7 +79,7 @@ class QwenImage21TurboIntegrationTests(unittest.TestCase):
         return latents[0]
 
     def turbo_class(self):
-        module = importlib.import_module("app.backends.qwenimage21turbo")
+        module = importlib.import_module("app.backends.image.qwenimage21turbo")
         return getattr(module, "qwenimage21turbo")
 
     def turbo(self, **overrides):

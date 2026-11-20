@@ -14,7 +14,7 @@ import torch
 from torch import nn
 
 from app.backends.MediaBackend import GenerationCancelled
-from app.backends.mossimage import mossimage
+from app.backends.image.mossimage import mossimage
 
 CHANNELS = 4
 CODES = [0.9, 0.8, 0.7, 0.6, 0.5, 0.4, 0.3, 0.2]
@@ -66,7 +66,7 @@ def tiny_adapters(layers=2, dim=6, rank=2, alpha=4.0):
 
 class AdapterApplicationTests(unittest.TestCase):
     def setUp(self):
-        from app.backends.mossimage8 import _apply_adapters
+        from app.backends.image.mossimage8 import _apply_adapters
 
         self.apply = _apply_adapters
 
@@ -168,22 +168,22 @@ class MossImage8BackendTests(unittest.TestCase):
         self.patches = {
             "loader": self.enterContext(
                 patch(
-                    "app.backends.mossimage._load_pipeline_module",
+                    "app.backends.image.mossimage._load_pipeline_module",
                     return_value=self.module,
                 )
             ),
             "gguf": self.enterContext(
-                patch("app.backends.mossimage._load_gguf_transformer")
+                patch("app.backends.image.mossimage._load_gguf_transformer")
             ),
             "adapters": self.enterContext(
                 patch(
-                    "app.backends.mossimage8._apply_adapters",
+                    "app.backends.image.mossimage8._apply_adapters",
                     side_effect=lambda transformer, lora, time: transformer,
                 )
             ),
             "download": self.enterContext(
                 patch(
-                    "app.backends.mossimage8.hf_hub_download",
+                    "app.backends.image.mossimage8.hf_hub_download",
                     side_effect=lambda repo, name: str(self.adapter / name),
                 )
             ),
@@ -197,7 +197,7 @@ class MossImage8BackendTests(unittest.TestCase):
         return SimpleNamespace(sample=x * 0.25 + 1.0)
 
     def backend_class(self):
-        return importlib.import_module("app.backends.mossimage8").mossimage8
+        return importlib.import_module("app.backends.image.mossimage8").mossimage8
 
     def backend(self, **overrides):
         config = {

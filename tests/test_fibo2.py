@@ -11,8 +11,8 @@ from PIL import Image
 
 from app import main
 from app.backends.MediaBackend import GenerationCancelled
-from app.backends.fibo2 import NEGATIVE_T2I, fibo2
-from app.backends.fibo2editturbo import fibo2editturbo
+from app.backends.image.fibo2 import NEGATIVE_T2I, fibo2
+from app.backends.image.fibo2editturbo import fibo2editturbo
 
 
 class Fibo2Base(unittest.TestCase):

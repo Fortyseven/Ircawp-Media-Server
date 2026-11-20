@@ -1,6 +1,6 @@
 """SDXS backend for media-server."""
 
-from .MediaBackend import MediaBackend
+from ..MediaBackend import MediaBackend
 
 import torch
 import random

@@ -343,7 +343,7 @@ from unittest.mock import Mock  # noqa: E402
 from PIL import Image  # noqa: E402
 
 from app.backends.MediaBackend import GenerationCancelled, MediaBackend  # noqa: E402
-from app.backends import minimaxh3image as backend_module  # noqa: E402
+from app.backends.image import minimaxh3image as backend_module  # noqa: E402
 
 STEPS = 6
 

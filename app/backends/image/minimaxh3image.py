@@ -22,8 +22,8 @@ Prompt refinement is handled by the client (ircawp bot).
 This backend receives a final, ready-to-use prompt.
 """
 
-from .MediaBackend import GenerationCancelled, MediaBackend  # noqa: F401
-from .cpu_mirror import CpuMirror
+from ..MediaBackend import GenerationCancelled, MediaBackend  # noqa: F401
+from ..cpu_mirror import CpuMirror
 
 import os
 
@@ -32,7 +32,7 @@ from torch import nn
 
 
 PROJECT_ROOT = os.path.dirname(
-    os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 )
 DEFAULT_GGUF = os.path.join(PROJECT_ROOT, "models", "minimax_h3_image_Q4_K_S.gguf")
 DEFAULT_BASE_MODEL = os.path.join(PROJECT_ROOT, "models", "minimax-h3-image")

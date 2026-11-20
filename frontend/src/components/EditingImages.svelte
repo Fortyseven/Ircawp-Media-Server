@@ -5,7 +5,14 @@
     const BIN_TYPE = "application/x-ircawp-bin";
 
     // `images` holds pointers into the media bin ({ binId }), never copies.
-    let { images = $bindable([]), onbinids } = $props();
+    // `labels` names each position (video: first / last frame); positions past
+    // the list read "unused". `dropHint` overrides the empty-state text.
+    let {
+        images = $bindable([]),
+        onbinids,
+        labels = [],
+        dropHint = undefined,
+    } = $props();
 
     let dragging = $state(false);
     let draggedIndex = $state(null);
@@ -70,9 +77,10 @@
         aria-hidden="true"
     >
         <span class="mono"
-            >{images.length
-                ? "drop more media here from the media bin"
-                : "drop media here from the media bin"}</span
+            >{dropHint ??
+                (images.length
+                    ? "drop more media here from the media bin"
+                    : "drop media here from the media bin")}</span
         >
     </div>
 
@@ -106,6 +114,13 @@
                         {src}
                         alt="editing image {i + 1}"
                     />
+                    {#if labels.length}
+                        <span
+                            class="thumb-caption mono"
+                            class:unused={i >= labels.length}
+                            >{labels[i] ?? "unused"}</span
+                        >
+                    {/if}
                     <ImageSizeCaption {src} />
                     <button
                         type="button"

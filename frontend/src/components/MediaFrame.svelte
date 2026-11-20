@@ -10,6 +10,8 @@
         title = undefined,
         active = false,
         draggable = false,
+        // Marks a video entry (the poster gets a play mark).
+        video = false,
         badge = null,
         onview = null,
         ondragstart = null,
@@ -22,6 +24,7 @@
 <div
     class="frame"
     class:active
+    class:video
     {draggable}
     {ondragstart}
 >

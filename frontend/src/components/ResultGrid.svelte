@@ -7,12 +7,52 @@
 
     const sourceImage = $derived(result?.sourceImage ?? null);
 
+    const isVideo = $derived(result?.kind === "video");
+    const fps = $derived(result?.video?.fps ?? 24);
+    // Videos live in history as Blobs; the player needs an object URL that is
+    // released as soon as the result changes or this view goes away.
+    let videoUrl = $state(null);
+    let videoEl = $state(null);
+    // Real frame size and length, known once the browser has read the file.
+    let videoInfo = $state(null);
+
     $effect(() => {
         result;
         comparing = false;
         sourceDimensions = null;
         outputDimensions = {};
+        videoInfo = null;
     });
+
+    $effect(() => {
+        const blob = result?.video?.blob;
+        if (!blob) {
+            videoUrl = null;
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        videoUrl = url;
+        return () => URL.revokeObjectURL(url);
+    });
+
+    // A fresh result starts playing; browsers may refuse until the user
+    // interacts, in which case the controls are right there.
+    $effect(() => {
+        if (videoEl && videoUrl) videoEl.play?.()?.catch?.(() => {});
+    });
+
+    function saveVideoInfo(event) {
+        const el = event.currentTarget;
+        videoInfo = {
+            width: el.videoWidth,
+            height: el.videoHeight,
+            duration: el.duration,
+        };
+    }
+
+    function videoSummary(info) {
+        return `${info.width}×${info.height} · ${info.duration.toFixed(2)} s · ${fps} fps`;
+    }
 
     function handleKeyDown(event) {
         if (event.target instanceof HTMLTextAreaElement) return;
@@ -68,7 +108,9 @@
 {#if result}
     <div class="result-meta mono">
         <span>{result.model}</span>
-        {#if result.aspectRatio && result.outputSize}
+        {#if isVideo && videoInfo}
+            <span>{videoSummary(videoInfo)}</span>
+        {:else if result.aspectRatio && result.outputSize}
             <span>{result.aspectRatio} · {result.outputSize}px</span>
         {:else if result.size}
             <span>{result.size}</span>
@@ -82,6 +124,60 @@
         <span>{new Date(result.created * 1000).toLocaleTimeString()}</span>
     </div>
 
+    {#if isVideo}
+        <div class="grid">
+            <figure class="shot">
+                {#if videoUrl}
+                    <!-- Generated audio (music, effects, speech) has no caption
+                         source; an empty <track> would only hide this warning. -->
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <video
+                        bind:this={videoEl}
+                        src={videoUrl}
+                        poster={result.poster ?? undefined}
+                        controls
+                        loop
+                        playsinline
+                        preload="auto"
+                        aria-label={result.prompt}
+                        onloadedmetadata={saveVideoInfo}
+                    ></video>
+                    <figcaption class="mono">
+                        <span>
+                            {#if result.keyframeCount === 1}
+                                from first frame
+                            {:else if result.keyframeCount >= 2}
+                                from first + last frame
+                            {:else}
+                                text to video
+                            {/if}
+                        </span>
+                        <a
+                            class="dl"
+                            href={videoUrl}
+                            download="ircawp-{result.created}.mp4"
+                        >
+                            download
+                        </a>
+                    </figcaption>
+                {:else}
+                    <div class="video-expired">
+                        {#if result.poster}
+                            <img
+                                src={result.poster}
+                                alt={result.prompt}
+                            />
+                        {/if}
+                        <p class="mono">
+                            video no longer stored — only the newest clips
+                            keep their file. The prompt and seed are still
+                            in history.
+                        </p>
+                    </div>
+                {/if}
+            </figure>
+        </div>
+    {:else}
     <div
         class="grid"
         class:multi={result.images.length > 1}
@@ -124,6 +220,7 @@
             </figure>
         {/each}
     </div>
+    {/if}
 
     {#if sourceImage}
         <p class="comparison-hint mono">hold z to compare original</p>

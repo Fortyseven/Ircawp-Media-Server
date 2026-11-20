@@ -15,7 +15,7 @@ import torch
 import yaml
 
 from app.backends.MediaBackend import GenerationCancelled, MediaBackend
-from app.backends.ming_loader import ReferencePlan
+from app.backends.image.ming_loader import ReferencePlan
 
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -71,20 +71,20 @@ class MingDesignBackendTests(unittest.TestCase):
         Image.new("RGB", (64, 48), (10, 20, 30)).save(self.reference)
 
         self.load_encoder = self.enterContext(
-            patch("app.backends.ming_design.load_encoder", return_value=self.encoder)
+            patch("app.backends.image.ming_design.load_encoder", return_value=self.encoder)
         )
         self.load_generator = self.enterContext(
             patch(
-                "app.backends.ming_design.load_generator",
+                "app.backends.image.ming_design.load_generator",
                 return_value=self.generator,
             )
         )
         self.sample_image = self.enterContext(
-            patch("app.backends.ming_design.sample_image", side_effect=self.fake_sample)
+            patch("app.backends.image.ming_design.sample_image", side_effect=self.fake_sample)
         )
         self.plan_size = self.enterContext(
             patch(
-                "app.backends.ming_design.plan_size",
+                "app.backends.image.ming_design.plan_size",
                 side_effect=lambda width, height, code_dir=None: (width, height),
             )
         )
@@ -92,7 +92,7 @@ class MingDesignBackendTests(unittest.TestCase):
         # create=True keeps unrelated tests runnable; the import itself is checked separately.
         self.prepare_reference = self.enterContext(
             patch(
-                "app.backends.ming_design.prepare_reference",
+                "app.backends.image.ming_design.prepare_reference",
                 side_effect=lambda image,
                 width=None,
                 height=None,
@@ -131,7 +131,7 @@ class MingDesignBackendTests(unittest.TestCase):
         return Image.new("RGBA", (width, height), (255, 0, 0, 128))
 
     def module(self):
-        return importlib.import_module("app.backends.ming_design")
+        return importlib.import_module("app.backends.image.ming_design")
 
     def backend_config(self, **overrides):
         return {
@@ -662,11 +662,11 @@ class MingDesignBackendTests(unittest.TestCase):
                 empty_cache = Mock(side_effect=lambda: self.calls.append("empty_cache"))
                 with (
                     patch(
-                        "app.backends.ming_design.torch.cuda.is_available",
+                        "app.backends.image.ming_design.torch.cuda.is_available",
                         return_value=True,
                     ),
                     patch(
-                        "app.backends.ming_design.torch.cuda.empty_cache", empty_cache
+                        "app.backends.image.ming_design.torch.cuda.empty_cache", empty_cache
                     ),
                 ):
                     backend = self.backend()

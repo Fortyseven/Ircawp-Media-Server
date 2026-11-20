@@ -17,12 +17,12 @@ from diffusers.modular_pipelines.flux3.modular_blocks_flux3_distilled import (
 )
 from diffusers.utils import load_image
 
-from .MediaBackend import MediaBackend
+from ..MediaBackend import MediaBackend
 
 
 BASE_MODEL = "black-forest-labs/flux-3-image-klein"
 DEFAULT_GGUF = str(
-    Path(__file__).resolve().parents[2] / "models" / "flux3_image_klein_sd_Q5_K_M.gguf"
+    Path(__file__).resolve().parents[3] / "models" / "flux3_image_klein_sd_Q5_K_M.gguf"
 )
 DEFAULT_FILENAME = "/tmp/ircawp_generated/flux3klein.png"
 DEFAULT_STEPS = 16

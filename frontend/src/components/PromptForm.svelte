@@ -23,6 +23,15 @@
         dimensionsForAspect,
         getAspectRatioGroups,
     } from "../lib/size-options.js";
+    import {
+        DEFAULT_VIDEO_SECONDS,
+        DEFAULT_VIDEO_SIZE,
+        MAX_VIDEO_SECONDS,
+        MIN_VIDEO_SECONDS,
+        VIDEO_SIZES,
+        lengthSummary,
+        splitBackends,
+    } from "../lib/video-options.js";
     import { promptFromImages, unloadBackends } from "../lib/api.js";
     import { loadDraft, saveDraft } from "../lib/draft.js";
 
@@ -66,6 +75,14 @@
         templateName = "";
     }
     let model = $state(initialDraftSettings.model ?? "");
+    // Video-mode settings (a video model is selected): preset canvas size and
+    // clip length; image mode keeps using aspect + output edge.
+    let videoSize = $state(
+        initialDraftSettings.videoSize ?? DEFAULT_VIDEO_SIZE,
+    );
+    let videoSeconds = $state(
+        initialDraftSettings.videoSeconds ?? DEFAULT_VIDEO_SECONDS,
+    );
     let aspectRatio = $state(
         initialDraftSettings.aspectRatio ?? DEFAULT_ASPECT_RATIO,
     );
@@ -98,12 +115,24 @@
     // Per-model knobs, advertised by the server via /backends. Unknown
     // backends expose nothing (safe default: controls hidden, model defaults).
     const activeCaps = $derived(capabilities[model || defaultBackend] ?? {});
+    // A video model reshapes the form: size/length instead of aspect/output
+    // edge, first/last-frame keyframes instead of editing images.
+    const isVideo = $derived(activeCaps.media === "video");
+    const backendGroups = $derived(splitBackends(backends, capabilities));
+    const MAX_KEYFRAMES = 2;
+    const keyframes = $derived(images.slice(0, MAX_KEYFRAMES));
+    const secondsValid = $derived(
+        Number(videoSeconds) >= MIN_VIDEO_SECONDS &&
+            Number(videoSeconds) <= MAX_VIDEO_SECONDS,
+    );
     const supportsCfg = $derived(activeCaps.cfg === true);
     const cfgExperimental = $derived(activeCaps.cfg_experimental === true);
     const supportsSeed = $derived(activeCaps.seed === true);
     // Shown unless the backend fixes its step count.
     const supportsSteps = $derived(activeCaps.steps !== false);
-    const supportsNegativePrompt = $derived(activeCaps.negative_prompt === true);
+    const supportsNegativePrompt = $derived(
+        activeCaps.negative_prompt === true,
+    );
     const negativeActive = $derived(
         supportsNegativePrompt && showNegativePrompt,
     );
@@ -124,7 +153,10 @@
         activeTemplate ? applyTemplate(activeTemplate, prompt) : prompt.trim(),
     );
     const canSubmit = $derived(
-        !generating && !prompting && finalPrompt.trim() !== "",
+        !generating &&
+            !prompting &&
+            finalPrompt.trim() !== "" &&
+            (!isVideo || secondsValid),
     );
 
     $effect(() => {
@@ -145,6 +177,8 @@
             images,
             settings: {
                 model,
+                videoSize,
+                videoSeconds,
                 aspectRatio,
                 outputSize,
                 trueCfgScale,
@@ -267,6 +301,25 @@
     function submit() {
         if (!canSubmit) return;
         const hasSeed = seed != null && seed !== "";
+        if (isVideo) {
+            // Only what the video API takes: no n, output edge, aspect,
+            // rewrite or resize options.
+            ongenerate({
+                kind: "video",
+                prompt: finalPrompt,
+                model: model || undefined,
+                size: videoSize,
+                seconds: Number(videoSeconds),
+                seed: supportsSeed
+                    ? hasSeed
+                        ? seed
+                        : randomSeed()
+                    : undefined,
+                steps: supportsSteps ? steps : undefined,
+                images: resolve(keyframes.map((i) => i.binId)),
+            });
+            return;
+        }
         ongenerate({
             prompt: finalPrompt,
             model: model || undefined,
@@ -379,7 +432,9 @@
             rows="4"
             placeholder={prompting
                 ? "describing image…"
-                : "Place prompt here... (drop an image to generate a prompt from it)"}
+                : isVideo
+                  ? "Describe the scene, the motion, and the sound you want to hear…"
+                  : "Place prompt here... (drop an image to generate a prompt from it)"}
             disabled={generating || prompting}
             ondragover={(e) => {
                 if (isImageDrag(e)) {
@@ -419,25 +474,40 @@
             ? "developing…"
             : prompting
               ? "Describing..."
-              : images.length
-                ? "edit"
-                : "generate"}
+              : isVideo
+                ? keyframes.length
+                    ? "animate"
+                    : "generate video"
+                : images.length
+                  ? "edit"
+                  : "generate"}
     </button>
 
     <EditingImages
         bind:images
         onbinids={addBinIds}
+        labels={isVideo ? ["first frame", "last frame"] : []}
+        dropHint={isVideo
+            ? "drop up to two keyframes here from the media bin (first, last)"
+            : undefined}
     />
+    {#if isVideo && images.length > MAX_KEYFRAMES}
+        <p class="hint mono">
+            only the first two images are used (first and last frame)
+        </p>
+    {/if}
 
     <div class="rewrite-row">
-        <label class="rewrite-toggle">
-            <input
-                type="checkbox"
-                bind:checked={rewritePrompt}
-                disabled={generating}
-            />
-            <span>rewrite prompt</span>
-        </label>
+        {#if !isVideo}
+            <label class="rewrite-toggle">
+                <input
+                    type="checkbox"
+                    bind:checked={rewritePrompt}
+                    disabled={generating}
+                />
+                <span>rewrite prompt</span>
+            </label>
+        {/if}
         {#if supportsNegativePrompt}
             <label class="rewrite-toggle">
                 <input
@@ -448,14 +518,16 @@
                 <span>negative prompt</span>
             </label>
         {/if}
-        <label class="rewrite-toggle">
-            <input
-                type="checkbox"
-                bind:checked={resizeInputImages}
-                disabled={generating}
-            />
-            <span>resize media</span>
-        </label>
+        {#if !isVideo}
+            <label class="rewrite-toggle">
+                <input
+                    type="checkbox"
+                    bind:checked={resizeInputImages}
+                    disabled={generating}
+                />
+                <span>resize media</span>
+            </label>
+        {/if}
     </div>
 
     {#if promptNote}
@@ -476,9 +548,22 @@
                     disabled={generating}
                 >
                     <option value="">default ({defaultBackend || "…"})</option>
-                    {#each backends as b}
-                        <option value={b}>{b}</option>
-                    {/each}
+                    {#if backendGroups.video.length}
+                        <optgroup label="image">
+                            {#each backendGroups.image as b}
+                                <option value={b}>{b}</option>
+                            {/each}
+                        </optgroup>
+                        <optgroup label="video">
+                            {#each backendGroups.video as b}
+                                <option value={b}>{b}</option>
+                            {/each}
+                        </optgroup>
+                    {:else}
+                        {#each backends as b}
+                            <option value={b}>{b}</option>
+                        {/each}
+                    {/if}
                 </select>
                 <button
                     class="config-button"
@@ -495,48 +580,85 @@
             {/if}
         </div>
 
-        <label class="field">
-            <span class="label mono">images</span>
-            <select
-                bind:value={n}
-                disabled={generating}
-            >
-                <option value={1}>1</option>
-                <option value={2}>2</option>
-                <option value={3}>3</option>
-                <option value={4}>4</option>
-            </select>
-        </label>
+        {#if !isVideo}
+            <label class="field">
+                <span class="label mono">images</span>
+                <select
+                    bind:value={n}
+                    disabled={generating}
+                >
+                    <option value={1}>1</option>
+                    <option value={2}>2</option>
+                    <option value={3}>3</option>
+                    <option value={4}>4</option>
+                </select>
+            </label>
+        {/if}
     </div>
 
     <div class="row">
-        <label class="field">
-            <span class="label mono">aspect</span>
-            <select
-                bind:value={aspectRatio}
-                disabled={generating}
-            >
-                {#each aspectRatioGroups as group}
-                    <optgroup label={group.label}>
-                        {#each group.options as option}
-                            <option value={option.value}>{option.label}</option>
-                        {/each}
-                    </optgroup>
-                {/each}
-            </select>
-        </label>
+        {#if isVideo}
+            <label class="field">
+                <span class="label mono">size</span>
+                <select
+                    bind:value={videoSize}
+                    disabled={generating}
+                >
+                    {#each VIDEO_SIZES as option}
+                        <option value={option.value}>{option.label}</option>
+                    {/each}
+                </select>
+            </label>
 
-        <label class="field">
-            <span class="label mono">output</span>
-            <input
-                type="number"
-                placeholder="default"
-                bind:value={outputSize}
-                min="0"
-                max="2048"
-                disabled={generating}
-            />
-        </label>
+            <label class="field">
+                <span class="label mono">seconds</span>
+                <input
+                    type="number"
+                    bind:value={videoSeconds}
+                    min={MIN_VIDEO_SECONDS}
+                    max={MAX_VIDEO_SECONDS}
+                    step="any"
+                    class:invalid={!secondsValid}
+                    aria-invalid={!secondsValid}
+                    disabled={generating}
+                />
+                <span class="hint mono">
+                    {secondsValid
+                        ? lengthSummary(videoSeconds)
+                        : `${MIN_VIDEO_SECONDS} to ${MAX_VIDEO_SECONDS} s`}
+                </span>
+            </label>
+        {:else}
+            <label class="field">
+                <span class="label mono">aspect</span>
+                <select
+                    bind:value={aspectRatio}
+                    disabled={generating}
+                >
+                    {#each aspectRatioGroups as group}
+                        <optgroup label={group.label}>
+                            {#each group.options as option}
+                                <option value={option.value}
+                                    >{option.label}</option
+                                >
+                            {/each}
+                        </optgroup>
+                    {/each}
+                </select>
+            </label>
+
+            <label class="field">
+                <span class="label mono">output</span>
+                <input
+                    type="number"
+                    placeholder="default"
+                    bind:value={outputSize}
+                    min="256"
+                    max="8192"
+                    disabled={generating}
+                />
+            </label>
+        {/if}
 
         {#if supportsSteps}
             <label class="field">
@@ -546,6 +668,7 @@
                     bind:value={steps}
                     min="1"
                     max="100"
+                    placeholder={isVideo ? "default" : undefined}
                     disabled={generating}
                 />
             </label>
@@ -602,7 +725,12 @@
         {/if}
     </div>
 
-    {#if n > 1}
+    {#if isVideo}
+        <p class="hint mono">
+            video takes minutes · esc stops it at the next step · the model
+            keeps most of the GPU's memory until you unload it
+        </p>
+    {:else if n > 1}
         <p class="hint mono">
             {n} images render sequentially — allow ~{n}× the time
         </p>
@@ -663,6 +791,11 @@
         input[type="number"]:focus {
             outline: none;
             border-color: var(--amber);
+        }
+
+        input[type="number"].invalid,
+        input[type="number"].invalid:focus {
+            border-color: var(--danger);
         }
 
         textarea.drop-target {

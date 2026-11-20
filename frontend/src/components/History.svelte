@@ -1,5 +1,6 @@
 <script>
     import MediaFrame from "./MediaFrame.svelte";
+    import { POSTER_PLACEHOLDER } from "../lib/video.js";
 
     const HISTORY_TYPE = "application/x-ircawp-history";
 
@@ -27,7 +28,24 @@
         if (item.trueCfgScale != null) lines.push(`CFG: ${item.trueCfgScale}`);
         if (item.seed != null) lines.push(`Seed: ${item.seed}`);
         if (item.scheduler) lines.push(`Scheduler: ${item.scheduler}`);
+        if (item.kind === "video") {
+            if (item.seconds) lines.push(`Length: ${item.seconds} s`);
+            if (item.size) lines.push(`Size: ${item.size}`);
+            if (item.video?.expired) lines.push("(video file no longer stored)");
+        }
         return lines.join("\n");
+    }
+
+    function frameSource(item) {
+        if (item.kind === "video") return item.poster ?? POSTER_PLACEHOLDER;
+        return `data:image/png;base64,${item.images[0]?.b64_json}`;
+    }
+
+    function frameLabel(item) {
+        if (item.kind === "video") {
+            return item.seconds ? `${item.model} · ${item.seconds} s` : item.model;
+        }
+        return item.model + (item.images.length > 1 ? ` ×${item.images.length}` : "");
     }
 
     function toggleMenu(id, e) {
@@ -64,14 +82,15 @@
             <div class="strip-track">
                 {#each items as item (item.id)}
                     <MediaFrame
-                        src="data:image/png;base64,{item.images[0]?.b64_json}"
-                        label={item.model +
-                            (item.images.length > 1
-                                ? ` ×${item.images.length}`
-                                : "")}
+                        src={frameSource(item)}
+                        label={frameLabel(item)}
                         alt={item.prompt}
                         title={itemTooltip(item)}
                         active={item.id === activeId}
+                        video={item.kind === "video"}
+                        badge={item.kind === "video" && item.video?.expired
+                            ? "expired"
+                            : null}
                         draggable
                         ondragstart={(e) => {
                             e.dataTransfer.setData(
@@ -152,18 +171,20 @@
                 >
                     use seed
                 </button>
-                <button
-                    type="button"
-                    role="menuitem"
-                    title="Import a copy of this image into the media bin"
-                    onclick={(e) => {
-                        e.stopPropagation();
-                        oncopytobin(openItem);
-                        closeMenu();
-                    }}
-                >
-                    copy to media bin
-                </button>
+                {#if openItem.kind !== "video"}
+                    <button
+                        type="button"
+                        role="menuitem"
+                        title="Import a copy of this image into the media bin"
+                        onclick={(e) => {
+                            e.stopPropagation();
+                            oncopytobin(openItem);
+                            closeMenu();
+                        }}
+                    >
+                        copy to media bin
+                    </button>
+                {/if}
             </div>
         {/if}
     </section>
