@@ -20,6 +20,8 @@ from diffusers import QwenImage21Pipeline
 from diffusers.quantizers.quantization_config import GGUFQuantizationConfig
 from diffusers.utils import load_image
 
+REMASTER_PROMPT = """Enhance this image while faithfully preserving its original style, medium, composition, colors, and subject. Increase sharpness, clarity, and fine detail. Remove blur, noise, grain, compression artifacts, and haze. Restore crisp edges and clean lines. Keep the existing art style exactly as it is — do not change the medium, do not add photorealism, do not alter the pose, anatomy, proportions, or any text. The result should look like a cleaner, higher-fidelity version of the same image.. {}"""
+
 
 def _register_qwenimage21_single_file():
     """Register QwenImage21Transformer2DModel for from_single_file loading.
@@ -76,7 +78,9 @@ def _load_lora_state_dict(path: str) -> dict:
 
 BASE_MODEL = "Qwen/Qwen-Image-2.1"
 DEFAULT_GGUF = os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))),
+    os.path.dirname(
+        os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    ),
     "models",
     "qwen_image_2.1_Q4_K_S.gguf",
 )
@@ -379,9 +383,7 @@ class qwenimage21(MediaBackend):
         final_prompt = prompt
 
         if do_remaster:
-            final_prompt = (
-                """Enhance this image while faithfully preserving its original style, medium, composition, colors, and subject. Increase sharpness, clarity, and fine detail. Remove blur, noise, grain, compression artifacts, and haze. Restore crisp edges and clean lines. Keep the existing art style exactly as it is — do not change the medium, do not add photorealism, do not alter the pose, anatomy, proportions, or any text. The result should look like a cleaner, higher-fidelity version of the same image.. {}"""
-            ).format(final_prompt)
+            final_prompt = (REMASTER_PROMPT).format(final_prompt)
             steps += self.remaster_extra_steps
 
         # LoRA selection: config["lora"] names a configured adapter ("none"
