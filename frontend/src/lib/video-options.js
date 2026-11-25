@@ -17,6 +17,7 @@ export const VIDEO_SIZES = [
     { value: "640x384", label: "640×384 · draft" },
     { value: "960x544", label: "960×544 · 16:9 · tight on 24 GB" },
     { value: "480x864", label: "480×864 · 9:16" },
+    { value: "384x640", label: "384×640 · draft" },
     { value: "512x512", label: "512×512 · 1:1" },
 ];
 export const DEFAULT_VIDEO_SIZE = "864x480";
@@ -24,7 +25,8 @@ export const DEFAULT_VIDEO_SIZE = "864x480";
 export function snapFrames(frames) {
     if (frames <= MIN_FRAMES) return MIN_FRAMES;
     const snapped =
-        MIN_FRAMES + Math.ceil((frames - MIN_FRAMES) / FRAME_STRIDE) * FRAME_STRIDE;
+        MIN_FRAMES +
+        Math.ceil((frames - MIN_FRAMES) / FRAME_STRIDE) * FRAME_STRIDE;
     return Math.min(snapped, MAX_VIDEO_FRAMES);
 }
 
@@ -45,7 +47,9 @@ export function splitBackends(backends, capabilities) {
     const image = [];
     const video = [];
     for (const backend of backends) {
-        (capabilities[backend]?.media === "video" ? video : image).push(backend);
+        (capabilities[backend]?.media === "video" ? video : image).push(
+            backend,
+        );
     }
     return { image, video };
 }
