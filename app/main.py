@@ -527,6 +527,26 @@ def _input_max_edge(media_paths: list[str]) -> Optional[int]:
     return None
 
 
+# Smaller than the image default (1024): video cost scales with pixels x frames.
+DEFAULT_VIDEO_MATCH_EDGE = 640
+
+
+def _match_source_size(keyframe: str, edge: Optional[int]) -> Optional[tuple[int, int]]:
+    """Canvas for a video that follows its first keyframe's shape.
+
+    Returns None when the keyframe cannot be read, so the backend's own default
+    size applies (and the backend then rejects the unreadable keyframe itself).
+    """
+    from .backends.video.sizing import fit_longest_edge
+
+    try:
+        with PILImage.open(keyframe) as image:
+            width, height = image.size
+    except Exception:
+        return None
+    return fit_longest_edge(width, height, edge or DEFAULT_VIDEO_MATCH_EDGE)
+
+
 def _write_input_image(
     image_bytes: bytes,
     temp_path: Path,
@@ -915,13 +935,20 @@ async def videos_generations(req: VideoGenerationRequest) -> VideosResponse:
         config = _build_backend_config(
             backend_id=backend_id,
             size=req.size,
-            output_size=None,
+            output_size=req.output_size,
             true_cfg_scale=None,
             seed=req.seed,
             quality=None,
             output_file=output_file,
             extra=extra,
         )
+        if not req.size and keyframes:
+            # Match source: the first keyframe's shape at the requested edge.
+            # Decided here, not in the backend, because `config` already holds
+            # the backend's configured width/height as defaults.
+            matched = _match_source_size(keyframes[0], config.get("max_output_size"))
+            if matched:
+                config["width"], config["height"] = matched
         if req.frames is not None:
             config["frames"] = req.frames
         elif req.seconds is not None:

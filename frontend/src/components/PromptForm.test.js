@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from "@testing-library/svelte";
+import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryStorage } from "../test-utils/memory-storage.js";
 
@@ -262,6 +262,115 @@ describe("PromptForm · video mode", () => {
             model: "minimaxh3video",
             videoSize: "480x864",
             videoSeconds: 4,
+        });
+    });
+});
+
+describe("PromptForm · video match source", () => {
+    const withDraft = (images, settings = {}) =>
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "a cat",
+                images: images.map((binId) => ({ binId })),
+                settings: { model: "minimaxh3video", ...settings },
+            }),
+        );
+    const sizeValues = () => [...field("size").options].map((o) => o.value);
+    const generate = () =>
+        fireEvent.click(screen.getByRole("button", { name: /animate|generate video/i }));
+
+    it("offers match source only while a keyframe is queued", () => {
+        withDraft([]);
+        const plain = mount();
+        expect(sizeValues()).not.toContain("match-source");
+        expect(field("output")).toBeNull();
+        plain.unmount();
+
+        withDraft(["a"], { videoSize: "match-source" });
+        mount();
+        expect(sizeValues()[0]).toBe("match-source");
+    });
+
+    it("switches to match source when the first keyframe is added", async () => {
+        withDraft([]);
+        const { component } = mount();
+        expect(field("size").value).toBe("864x480");
+
+        component.addBinIds(["a"]);
+
+        await waitFor(() => expect(field("size").value).toBe("match-source"));
+        expect(field("output").value).toBe("640");
+    });
+
+    it("falls back to the default preset when no keyframe is left", () => {
+        withDraft([], { videoSize: "match-source" });
+        mount();
+
+        expect(field("size").value).toBe("864x480");
+        expect(field("output")).toBeNull();
+    });
+
+    it("sends the output edge, and no size, for a match-source request", async () => {
+        withDraft(["a"], { videoSize: "match-source", videoOutputSize: 512 });
+        const { ongenerate } = mount();
+
+        await generate();
+
+        const params = ongenerate.mock.calls[0][0];
+        expect(params).toMatchObject({
+            kind: "video",
+            outputSize: 512,
+            images: ["data:test/a"],
+        });
+        expect(params.size).toBeUndefined();
+    });
+
+    it("defaults the match-source edge to 640, below the image default", async () => {
+        withDraft(["a"], { videoSize: "match-source" });
+        const { ongenerate } = mount();
+
+        await generate();
+
+        expect(ongenerate.mock.calls[0][0].outputSize).toBe(640);
+    });
+
+    it("sends a chosen preset and no edge even with keyframes queued", async () => {
+        withDraft(["a"], { videoSize: "640x384" });
+        const { ongenerate } = mount();
+
+        expect(field("output")).toBeNull();
+        await generate();
+
+        const params = ongenerate.mock.calls[0][0];
+        expect(params.size).toBe("640x384");
+        expect(params.outputSize).toBeUndefined();
+    });
+
+    it("refuses an out-of-range output edge", async () => {
+        withDraft(["a"], { videoSize: "match-source" });
+        mount();
+        const button = () =>
+            screen.getByRole("button", { name: /animate|generate video/i });
+
+        for (const bad of ["100", "5000", ""]) {
+            await fireEvent.input(field("output"), { target: { value: bad } });
+            expect(button().disabled, `output=${bad}`).toBe(true);
+        }
+        await fireEvent.input(field("output"), { target: { value: "768" } });
+        expect(button().disabled).toBe(false);
+    });
+
+    it("remembers the output edge in the draft", async () => {
+        withDraft(["a"], { videoSize: "match-source" });
+        mount();
+
+        await fireEvent.input(field("output"), { target: { value: "576" } });
+
+        const draft = JSON.parse(localStorage.getItem("ircawp-media-draft"));
+        expect(draft.settings).toMatchObject({
+            videoSize: "match-source",
+            videoOutputSize: 576,
         });
     });
 });

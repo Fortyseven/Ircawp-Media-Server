@@ -96,6 +96,87 @@ class VideoApiTests(unittest.TestCase):
         self.assertEqual(config["steps"], 6)
         self.assertTrue(config["output_file"].endswith(".mp4"))
 
+    # -- match source --------------------------------------------------------
+
+    def test_a_keyframe_without_a_size_matches_the_keyframes_shape_at_640(self):
+        client = self._client()
+
+        self._post(client, images=[{"image_url": _data_url((64, 48))}])
+
+        config = self.backend.calls[0]["config"]
+        self.assertEqual((config["width"], config["height"]), (640, 480))
+
+    def test_output_size_sets_the_longest_edge_of_a_match_source_canvas(self):
+        client = self._client()
+
+        self._post(
+            client, output_size=512, images=[{"image_url": _data_url((48, 64))}]
+        )
+
+        config = self.backend.calls[0]["config"]
+        self.assertEqual((config["width"], config["height"]), (384, 512))
+
+    def test_the_first_keyframe_decides_the_shape(self):
+        client = self._client()
+
+        self._post(
+            client,
+            images=[
+                {"image_url": _data_url((160, 90))},
+                {"image_url": _data_url((50, 100))},
+            ],
+        )
+
+        config = self.backend.calls[0]["config"]
+        self.assertEqual((config["width"], config["height"]), (640, 352))
+
+    def test_an_explicit_size_beats_match_source(self):
+        client = self._client()
+
+        self._post(
+            client,
+            size="640x384",
+            output_size=512,
+            images=[{"image_url": _data_url((48, 64))}],
+        )
+
+        config = self.backend.calls[0]["config"]
+        self.assertEqual((config["width"], config["height"]), (640, 384))
+
+    def test_without_keyframes_the_backends_own_default_size_applies(self):
+        client = self._client()
+
+        self._post(client, output_size=512)
+
+        config = self.backend.calls[0]["config"]
+        self.assertNotIn("width", config)
+        self.assertNotIn("height", config)
+
+    def test_the_backends_configured_edge_is_the_match_source_default(self):
+        config = {"backends": {"minimaxh3video": {"max_output_size": 480}}}
+        client = self._client(config=config)
+
+        self._post(client, images=[{"image_url": _data_url((64, 48))}])
+
+        sent = self.backend.calls[0]["config"]
+        self.assertEqual((sent["width"], sent["height"]), (480, 352))
+
+    def test_an_unreadable_keyframe_falls_back_to_the_backends_defaults(self):
+        client = self._client()
+        junk = "data:image/png;base64," + base64.b64encode(b"not an image").decode()
+
+        self._post(client, images=[{"image_url": junk}])
+
+        config = self.backend.calls[0]["config"]
+        self.assertNotIn("width", config)
+
+    def test_output_size_limits_are_enforced(self):
+        client = self._client()
+
+        for bad in (100, 5000):
+            with self.subTest(output_size=bad):
+                self.assertEqual(self._post(client, output_size=bad).status_code, 422)
+
     def test_seconds_replace_the_backends_default_frames(self):
         client = self._client()
 

@@ -24,9 +24,12 @@
         getAspectRatioGroups,
     } from "../lib/size-options.js";
     import {
+        DEFAULT_VIDEO_OUTPUT_SIZE,
         DEFAULT_VIDEO_SECONDS,
         DEFAULT_VIDEO_SIZE,
+        MAX_VIDEO_OUTPUT_SIZE,
         MAX_VIDEO_SECONDS,
+        MIN_VIDEO_OUTPUT_SIZE,
         MIN_VIDEO_SECONDS,
         VIDEO_SIZES,
         lengthSummary,
@@ -75,10 +78,14 @@
         templateName = "";
     }
     let model = $state(initialDraftSettings.model ?? "");
-    // Video-mode settings (a video model is selected): preset canvas size and
-    // clip length; image mode keeps using aspect + output edge.
+    // Video-mode settings (a video model is selected): preset canvas size (or
+    // match source, with its own longest edge) and clip length; image mode
+    // keeps using aspect + output edge.
     let videoSize = $state(
         initialDraftSettings.videoSize ?? DEFAULT_VIDEO_SIZE,
+    );
+    let videoOutputSize = $state(
+        initialDraftSettings.videoOutputSize ?? DEFAULT_VIDEO_OUTPUT_SIZE,
     );
     let videoSeconds = $state(
         initialDraftSettings.videoSeconds ?? DEFAULT_VIDEO_SECONDS,
@@ -125,6 +132,18 @@
         Number(videoSeconds) >= MIN_VIDEO_SECONDS &&
             Number(videoSeconds) <= MAX_VIDEO_SECONDS,
     );
+    // Match source needs a keyframe to take its shape from.
+    const videoMatchSource = $derived(
+        isVideo && videoSize === MATCH_SOURCE && keyframes.length > 0,
+    );
+    const outputValid = $derived(
+        !videoMatchSource ||
+            (Number.isInteger(Number(videoOutputSize)) &&
+                videoOutputSize !== "" &&
+                videoOutputSize !== null &&
+                Number(videoOutputSize) >= MIN_VIDEO_OUTPUT_SIZE &&
+                Number(videoOutputSize) <= MAX_VIDEO_OUTPUT_SIZE),
+    );
     const supportsCfg = $derived(activeCaps.cfg === true);
     const cfgExperimental = $derived(activeCaps.cfg_experimental === true);
     const supportsSeed = $derived(activeCaps.seed === true);
@@ -156,7 +175,7 @@
         !generating &&
             !prompting &&
             finalPrompt.trim() !== "" &&
-            (!isVideo || secondsValid),
+            (!isVideo || (secondsValid && outputValid)),
     );
 
     $effect(() => {
@@ -164,8 +183,10 @@
 
         if (hasImages && !hadImages) {
             aspectRatio = MATCH_SOURCE;
-        } else if (!hasImages && aspectRatio === MATCH_SOURCE) {
-            aspectRatio = DEFAULT_ASPECT_RATIO;
+            videoSize = MATCH_SOURCE;
+        } else if (!hasImages) {
+            if (aspectRatio === MATCH_SOURCE) aspectRatio = DEFAULT_ASPECT_RATIO;
+            if (videoSize === MATCH_SOURCE) videoSize = DEFAULT_VIDEO_SIZE;
         }
 
         hadImages = hasImages;
@@ -178,6 +199,7 @@
             settings: {
                 model,
                 videoSize,
+                videoOutputSize,
                 videoSeconds,
                 aspectRatio,
                 outputSize,
@@ -302,13 +324,16 @@
         if (!canSubmit) return;
         const hasSeed = seed != null && seed !== "";
         if (isVideo) {
-            // Only what the video API takes: no n, output edge, aspect,
-            // rewrite or resize options.
+            // Only what the video API takes: no n, aspect, rewrite or resize
+            // options. Match source sends the longest edge instead of a size.
             ongenerate({
                 kind: "video",
                 prompt: finalPrompt,
                 model: model || undefined,
-                size: videoSize,
+                size: videoMatchSource ? undefined : videoSize,
+                ...(videoMatchSource
+                    ? { outputSize: Number(videoOutputSize) }
+                    : {}),
                 seconds: Number(videoSeconds),
                 seed: supportsSeed
                     ? hasSeed
@@ -604,11 +629,30 @@
                     bind:value={videoSize}
                     disabled={generating}
                 >
+                    {#if keyframes.length}
+                        <option value={MATCH_SOURCE}>Match source</option>
+                    {/if}
                     {#each VIDEO_SIZES as option}
                         <option value={option.value}>{option.label}</option>
                     {/each}
                 </select>
             </label>
+
+            {#if videoMatchSource}
+                <label class="field">
+                    <span class="label mono">output</span>
+                    <input
+                        type="number"
+                        bind:value={videoOutputSize}
+                        min={MIN_VIDEO_OUTPUT_SIZE}
+                        max={MAX_VIDEO_OUTPUT_SIZE}
+                        step="1"
+                        class:invalid={!outputValid}
+                        aria-invalid={!outputValid}
+                        disabled={generating}
+                    />
+                </label>
+            {/if}
 
             <label class="field">
                 <span class="label mono">seconds</span>

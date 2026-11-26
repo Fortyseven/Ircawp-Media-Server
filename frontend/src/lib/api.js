@@ -92,13 +92,23 @@ export async function getImageProgress(requestId) {
 // URL; the MP4 is fetched separately (fetchVideoBlob).
 
 export async function createVideo(params, signal) {
-    const { request_id, prompt, model, size, seconds, steps, seed, images } =
-        params;
+    const {
+        request_id,
+        prompt,
+        model,
+        size,
+        outputSize,
+        seconds,
+        steps,
+        seed,
+        images,
+    } = params;
     const body = clean({
         request_id,
         prompt,
         model,
         size,
+        output_size: outputSize,
         seconds,
         steps,
         seed,

@@ -200,6 +200,30 @@ fps is fixed at 24; guidance is fixed at 1.0 (no CFG, no negative prompt).
 `seconds` converts at 24 fps then snaps, so 5 s becomes 124 frames. One keyframe
 is the first frame; two are first and last.
 
+### Canvas size: match source and the pixel cap
+
+sd.cpp does not aspect-fit keyframes: it stretches each one to the canvas
+(`sd_image_to_tensor`), so a 4:3 photo on an 864x480 canvas comes out squashed.
+To avoid that, **a request with a keyframe and no `size` matches the first
+keyframe's shape**, with its longest edge set by `output_size` (default 640,
+deliberately below the image default of 1024; a backend can set another default
+with `max_output_size`). Both sides snap to the *nearest* multiple of 32, not
+up, so 16:9 at 640 is 640x352 rather than a slightly squashed 640x384. An
+explicit `size` always wins, and `output_size` does nothing without a keyframe.
+The decision is made in the route (`_match_source_size`), because the request
+config already carries the backend's configured `width`/`height` as defaults.
+
+With two keyframes the **first one sets the canvas**; the last is still
+stretched to fit, so give both the same shape.
+
+Cost scales with pixels x frames, not with the longest edge (a 960 edge is
+522k pixels at 16:9 but 921k for a square), so the backend also enforces
+`max_pixels` (default 960x544 = 522,240, the largest size measured on a 24 GB
+card). Anything larger is shrunk, keeping its shape on the 32 grid, rather than
+risking an out-of-memory crash in the long-lived sd-server. Set `max_pixels: 0`
+in the backend config to disable the cap. The MP4's embedded record and the
+UI's result line report the size that was really rendered.
+
 ### Lifecycle and VRAM
 
 - The server keeps the weights resident after a job (about 16 GiB of VRAM: 18,501
@@ -309,10 +333,12 @@ video backends, and the model dropdown groups them. Selecting a video model
 reshapes the form from the server's `capabilities.media`:
 
 - **Shown:** size presets (all multiples of 32; 960x544 is labelled as tight on
-  24 GB), length in seconds (0.5-15) with a live "73 frames . 3.04 s" hint that
+  24 GB), plus **Match source** when a keyframe is queued (selected automatically
+  when the first keyframe is added, with an `output` longest-edge field, default
+  640; dropping back to no keyframes returns to the default preset), length in seconds (0.5-15) with a live "73 frames . 3.04 s" hint that
   mirrors the server's snapping, steps, seed, and a keyframe tray capped at two
   (labelled first / last frame; a third image reads "unused").
-- **Hidden:** image count, aspect and output edge, CFG, rewrite prompt (the
+- **Hidden:** image count, aspect, CFG, rewrite prompt (the
   rewrite prompts are written for images) and resize media.
 - **Progress:** the step bar is only meaningful while denoising. Every other
   phase (prompt encoding, decoding, MP4 encoding) shows a sweeping indeterminate

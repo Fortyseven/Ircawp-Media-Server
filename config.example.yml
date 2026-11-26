@@ -112,6 +112,12 @@ backends:
         height: 480
         frames: 56
         steps: 8
+        # With a keyframe and no size the canvas matches the keyframe's shape at
+        # this longest edge (default 640). Canvases above max_pixels are shrunk
+        # to fit (default 960*544 = 522240, the largest size measured on a 24 GB
+        # card; 0 disables the cap).
+        # max_output_size: 640
+        # max_pixels: 522240
         # Extra sd-server arguments, e.g. to trade speed for VRAM:
         # server_args: ["--offload-to-cpu"]
     # MiniMax-H3 video, few-step "HyperFlow H3 Flash" variant: same API, same

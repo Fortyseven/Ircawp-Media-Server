@@ -24,6 +24,7 @@ from PIL import Image
 
 from ..MediaBackend import MediaBackend
 from .sdserver import SdServer
+from .sizing import cap_pixels
 
 DEFAULT_SD_SERVER = "vendor/stable-diffusion.cpp/build/bin/sd-server"
 DEFAULT_MODEL_DIR = "models/minimax-h3-video"
@@ -50,6 +51,9 @@ DEFAULT_WIDTH = 864
 DEFAULT_HEIGHT = 480
 DEFAULT_FRAMES = 56
 DEFAULT_STEPS = 8
+# Cost scales with pixels x frames. 960x544 at 124 frames peaked at ~23.1 of
+# 24.5 GiB on a 4090, so larger canvases are shrunk (`max_pixels: 0` disables).
+DEFAULT_MAX_PIXELS = 960 * 544
 
 # sd-server job stage -> the phase vocabulary the client already understands.
 PHASES = {
@@ -190,6 +194,9 @@ class minimaxh3video(MediaBackend):
         width, height = snap_size(
             self._setting(config, "width", DEFAULT_WIDTH),
             self._setting(config, "height", DEFAULT_HEIGHT),
+        )
+        width, height = cap_pixels(
+            width, height, self._setting(config, "max_pixels", DEFAULT_MAX_PIXELS)
         )
         seed = config.get("seed")
         if seed is None:

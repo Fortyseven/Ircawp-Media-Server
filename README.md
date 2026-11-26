@@ -63,7 +63,8 @@ Both endpoints return the same `ImagesResponse`:
 | `model`      | string            | Video backend, e.g. `minimaxh3video` (optional when exactly one is configured)            |
 | `frames`     | int               | Frame count, 5-362 at 24 fps; snapped up to the model's 17k+5 grid                        |
 | `seconds`    | float             | Length in seconds (max 15); alternative to `frames`                                      |
-| `size`       | string            | `WIDTHxHEIGHT`; snapped up to multiples of 32                                            |
+| `size`       | string            | `WIDTHxHEIGHT`; snapped up to multiples of 32. Omit it with a keyframe to match the source |
+| `output_size`| int               | Longest edge (256-4096, default 640) of a match-source canvas; ignored when `size` is given |
 | `steps`      | int               | Inference steps (1-100)                                                                  |
 | `seed`       | int               | Deterministic seed                                                                       |
 | `images`     | array of ImageRef | Optional first, then last, keyframe (base64 data URLs; at most 2)                         |

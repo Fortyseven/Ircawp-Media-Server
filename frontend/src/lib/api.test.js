@@ -62,6 +62,24 @@ describe("createVideo", () => {
         expect(res.data[0].url).toBe("/videos/files/vid_1.mp4");
     });
 
+    it("sends output_size for a match-source request, and omits it otherwise", async () => {
+        // A Response body can be read once, so build a fresh one per call.
+        fetchMock.mockImplementation(async () =>
+            jsonResponse({ created: 1, data: [] }),
+        );
+
+        await createVideo({
+            prompt: "a cat",
+            outputSize: 512,
+            images: ["data:image/png;base64,AAA"],
+        });
+        expect(lastCall().body).toMatchObject({ output_size: 512 });
+        expect(lastCall().body).not.toHaveProperty("size");
+
+        await createVideo({ prompt: "a cat", size: "864x480", images: [] });
+        expect(lastCall().body).not.toHaveProperty("output_size");
+    });
+
     it("omits unset fields and sends no images key without keyframes", async () => {
         fetchMock.mockResolvedValue(jsonResponse({ created: 1, data: [] }));
 

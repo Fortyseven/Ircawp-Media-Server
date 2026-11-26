@@ -203,6 +203,41 @@ class BackendTests(unittest.TestCase):
         self.assertEqual(body["video_frames"], 22)
         self.assertEqual(body["sample_params"]["sample_steps"], 4)
 
+    def test_oversized_canvases_are_shrunk_to_the_pixel_cap_keeping_their_shape(self):
+        backend = self._backend()
+
+        path, _ = backend.execute(
+            "a cat", self._request(width=1920, height=1080, steps=1)
+        )
+
+        (body,) = self._vid_gen_bodies()
+        self.assertLessEqual(body["width"] * body["height"], 960 * 544)
+        self.assertEqual((body["width"] % 32, body["height"] % 32), (0, 0))
+        self.assertAlmostEqual(body["width"] / body["height"], 16 / 9, delta=0.1)
+        # The record reports what was really rendered, not what was asked for.
+        record = json.loads(self._probe(path)["format"]["tags"]["comment"])
+        self.assertEqual((record["width"], record["height"]), (body["width"], body["height"]))
+
+    def test_the_pixel_cap_is_configurable_and_can_be_disabled(self):
+        tight = self._backend(max_pixels=640 * 384)
+        tight.execute("a cat", self._request(width=864, height=480, steps=1))
+        off = self._backend(max_pixels=0)
+        off.execute("a cat", self._request(width=1920, height=1088, steps=1))
+
+        capped, uncapped = self._vid_gen_bodies()
+        self.assertLessEqual(capped["width"] * capped["height"], 640 * 384)
+        self.assertEqual((uncapped["width"], uncapped["height"]), (1920, 1088))
+
+    def test_the_documented_presets_fit_under_the_default_cap(self):
+        backend = self._backend()
+        sizes = [(864, 480), (640, 384), (960, 544), (480, 864), (384, 640), (512, 512)]
+
+        for width, height in sizes:
+            backend.execute("a cat", self._request(width=width, height=height, steps=1))
+
+        sent = [(b["width"], b["height"]) for b in self._vid_gen_bodies()]
+        self.assertEqual(sent, sizes)
+
     def test_a_random_seed_is_chosen_and_recorded_when_none_is_given(self):
         backend = self._backend()
 

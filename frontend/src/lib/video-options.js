@@ -22,6 +22,13 @@ export const VIDEO_SIZES = [
 ];
 export const DEFAULT_VIDEO_SIZE = "864x480";
 
+// Match source: the canvas follows the first keyframe's shape, with its
+// longest edge set by `output`. Smaller default than images (1024): video cost
+// scales with pixels x frames, and the server shrinks anything over its cap.
+export const DEFAULT_VIDEO_OUTPUT_SIZE = 640;
+export const MIN_VIDEO_OUTPUT_SIZE = 256;
+export const MAX_VIDEO_OUTPUT_SIZE = 4096;
+
 export function snapFrames(frames) {
     if (frames <= MIN_FRAMES) return MIN_FRAMES;
     const snapped =

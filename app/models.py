@@ -223,6 +223,15 @@ class VideoGenerationRequest(BaseModel):
         description="Frame size as 'WIDTHxHEIGHT'. The backend snaps it up to "
         "multiples of 32.",
     )
+    output_size: Optional[int] = Field(
+        None,
+        ge=256,
+        le=4096,
+        description="Longest edge in pixels for a match-source canvas: used only "
+        "when `size` is omitted and a first keyframe is given, in which case the "
+        "canvas takes the keyframe's shape. Defaults to 640 (the backend may "
+        "configure another).",
+    )
     frames: Optional[int] = Field(
         None,
         ge=5,
