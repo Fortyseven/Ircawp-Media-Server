@@ -4,14 +4,23 @@ The server is spawned on a loopback port as a child process and talked to over
 its native async job API (`/sdcpp/v1/vid_gen`, `/sdcpp/v1/jobs/{id}`). Killing
 the child (`close()`) releases every byte of VRAM and RAM it holds, which is
 what a backend's `dispose()` needs.
+
+The child also holds ~17 GiB of VRAM, so it must not outlive the app however the
+app dies. `atexit` and the app's shutdown hook cover a graceful exit; for deaths
+that skip them (SIGKILL, SIGHUP when the terminal closes, SIGQUIT, an OOM kill, a
+crash in native code) the kernel is asked to kill the child with its parent.
 """
 
 import atexit
+import ctypes
 import os
+import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 import httpx
@@ -20,6 +29,36 @@ from ..MediaBackend import GenerationCancelled
 
 LOOPBACK = "127.0.0.1"
 LOG_TAIL_CHARS = 2000
+
+
+# PR_SET_PDEATHSIG fires when the parent *thread* that forked the child exits, not
+# the process. Request handlers run in short-lived pool threads, so every spawn is
+# made from this one long-lived thread, which only ends when the process does.
+_SPAWNER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sd-spawner")
+_PR_SET_PDEATHSIG = 1
+
+
+def _die_with_parent():
+    """A `preexec_fn` that makes the child SIGKILL itself when the app dies.
+
+    None where unsupported (not Linux); the atexit/shutdown paths still apply.
+    """
+    if sys.platform != "linux":
+        return None
+    try:
+        prctl = ctypes.CDLL(None, use_errno=True).prctl
+    except (OSError, AttributeError):
+        return None
+    parent = os.getpid()
+    kill = int(signal.SIGKILL)
+
+    def preexec() -> None:
+        prctl(_PR_SET_PDEATHSIG, kill)
+        # The parent may have died before the request took effect.
+        if os.getppid() != parent:
+            os._exit(1)
+
+    return preexec
 
 
 def _free_port() -> int:
@@ -64,13 +103,20 @@ class SdServer:
             prefix="sd-server-", suffix=".log", delete=False
         )
         self._log_path = log.name
-        self._process = subprocess.Popen(
-            [self.binary, "--listen-ip", LOOPBACK, "--listen-port", str(port), *self.args],
-            stdin=subprocess.DEVNULL,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            start_new_session=True,
-        )
+        command = [
+            self.binary, "--listen-ip", LOOPBACK, "--listen-port", str(port), *self.args
+        ]
+        preexec = _die_with_parent()
+        self._process = _SPAWNER.submit(
+            lambda: subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                start_new_session=True,
+                preexec_fn=preexec,
+            )
+        ).result()
         log.close()
         # Backstop for exits that skip the app's shutdown hook; close() undoes it.
         atexit.register(self.close)

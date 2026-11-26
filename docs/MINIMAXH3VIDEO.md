@@ -177,8 +177,7 @@ fresh server that sees the free memory.
 
 Other first-run problems: a `FileNotFoundError` names the missing `sd_server`,
 model file or `ffmpeg`; an `sd-server exited during startup` error includes the
-tail of the server's own log; after a `SIGKILL` of the API, `pkill sd-server`
-removes the orphaned child.
+tail of the server's own log.
 
 ## How a request runs
 
@@ -215,9 +214,14 @@ is the first frame; two are first and last.
 - If the server dies between requests, the next request restarts it.
 - Placement (GPU versus RAM) is decided each time the server starts, so start it
   while the GPU is free; see the section above.
-- Limitation: if the API process is killed with `SIGKILL`, the child is orphaned
-  and keeps its VRAM (a normal stop, `SIGTERM` or Ctrl-C, cleans it up; verified).
-  Find it with `pgrep sd-server`.
+- The child cannot outlive the API. A normal stop (Ctrl-C, `SIGTERM`) closes it,
+  and on Linux the kernel also kills it when the API dies any other way
+  (`SIGKILL`, `SIGHUP` from a closed terminal, `SIGQUIT`, an OOM kill, a crash):
+  it is started with `PR_SET_PDEATHSIG` from one long-lived spawner thread, since
+  the signal follows the spawning thread, not the process. Verified for `SIGKILL`,
+  `SIGHUP` and `SIGQUIT` against the real server; before this, those three left
+  the child alive and holding its VRAM. Elsewhere only the graceful paths apply;
+  if one is ever left behind, `pgrep sd-server` finds it.
 - Cancellation takes effect at a step boundary: about 9 s at 960x544.
 
 ## Measurements
@@ -236,6 +240,67 @@ cache, so these are **warm** numbers, not cold-disk loads.
 The 960x544 clip showed a coherent subject, lighting and motion with audible
 audio. Quality at 4 steps / 640x384 is visibly soft. Output of the keyframe run
 started on the supplied image and continued its motion.
+
+## HyperFlow H3 Flash variant (`minimaxh3flashvideo`)
+
+[HyperFlow H3 Flash](https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash)
+(Video Rebirth) is a compressed, few-step version of MiniMax-H3: a 13.7B FL2VA
+transformer (less than half of H3's ~31B) distilled onto a short sigma grid. It
+is a **separate backend** because the denoiser GGUF is fixed when `sd-server`
+starts and the checkpoint owns its schedule, the same split as
+`qwenimage21turbo`. It reuses the original's text encoder, video VAE and audio
+VAE, so only one file is new.
+
+It is supported by the pinned sd.cpp build as is (`--sampling-method euler
+--cfg-scale 1 --sigmas hyperflow-h3-flash-{4,6,8}`). The backend sends the same
+grids as `sample_params.custom_sigmas`; they already include flow shift 12, and a
+test checks them against sd.cpp's `common.cpp`.
+
+**Install:** one extra download into `models/minimax-h3-video/`
+(sha256 `ee251661dffdebfa4a8c2555d2967b642f0efe9f2e350830a6e5c691935e23c3`,
+9,053,456,480 bytes):
+
+```bash
+curl -fL -C - --retry 5 --retry-delay 5 \
+  -o minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf \
+  "https://huggingface.co/VideoRebirthAI/hyperflow-h3-flash/resolve/main/fl2va_gguf/minimax_h3_fl2va_hyperflow_flash_14b-Q4_K_M.gguf"
+```
+
+**Configure:** copy the `minimaxh3flashvideo` block from
+[config.example.yml](../config.example.yml). `steps` must be `4`, `6` (default) or
+`8` and is chosen in config, never per request (a request's `steps` is ignored,
+and the Web UI hides the control); any other value fails at startup. Frames,
+size, keyframes, progress, cancel and the MP4 output are the original's.
+
+**Measured** on the same machine, prompt, seed (11), 960x544, 124 frames and
+warm cache as the table above, 2026-11-25, through sd-cli:
+
+| Run                              | Wall time  | Sampling | VAE decode | Peak VRAM (nvidia-smi) |
+| -------------------------------- | ---------- | -------- | ---------- | ---------------------- |
+| original, 8 steps (for reference) | 1 min 54 s | 73.0 s   | 30.5 s     | 19,356 MiB             |
+| HyperFlow, 4 steps               | 1 min 16 s | 33.0 s   | 31.8 s     | 16,988 MiB             |
+| HyperFlow, 6 steps               | 1 min 33 s | 48.6 s   | 31.8 s     | 17,161 MiB             |
+| HyperFlow, 8 steps               | 1 min 47 s | 64.0 s   | 32.4 s     | 16,836 MiB             |
+
+The VAE decode does not shrink with fewer steps, so it is ~46% of the 4-step
+run. Visually, from one prompt and one seed: 6 steps was sharp and detailed, 4
+steps a little softer (flatter face), and 8 steps gave a different, wider
+framing rather than an evidently better picture, at about the original's
+runtime. Different weights and grids compose differently under the same seed, so
+this is not a like-for-like quality test.
+
+**Not verified on these weights:** first/last keyframe conditioning through the
+backend, audio quality, clips over ~5 s, and other quants (Q3_K_M to Q8_0 exist).
+The Ref2VA checkpoint is not supported.
+
+**License:** the same MiniMax H3 Community License Agreement as the original
+weights (the GGUF is a Model Derivative of MiniMax-H3). Per the Hugging Face
+card it is licensed worldwide **excluding the EU, the UK, South Korea and the
+United States**, where prior authorization from MiniMax is required before
+downloading, and it carries an Acceptable Use Policy, an AI-generated-content
+disclosure duty for publicly distributed output, and extra terms for hosted
+services and for products above $20M annual revenue. Read the repository's
+`LICENSE` and `NOTICE` before use.
 
 ## Web UI
 

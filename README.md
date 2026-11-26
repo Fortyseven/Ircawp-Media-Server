@@ -89,6 +89,7 @@ controls and a first/last-frame tray (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH
 Available backends (set via `model` field or `config.yml`):
 
 - `minimaxh3video` — **video** (served by `/videos/generations`): MiniMax-H3 text/keyframe-to-video with stereo audio, local Q4_K GGUF run through a stable-diffusion.cpp `sd-server` child process; needs ~16 GB of VRAM resident (about 19 GB in use at peak); community license restricts territory and hosted use (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md))
+- `minimaxh3flashvideo` — **video**: the few-step HyperFlow H3 Flash variant of the above (13.7B distilled FL2VA GGUF, 4/6/8-step preset chosen in config, default 6); ~1:33 vs ~1:54 for a 5 s 960x544 clip on an RTX 4090, ~17 GiB peak VRAM; same MiniMax H3 community license (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md#hyperflow-h3-flash-variant-minimaxh3flashvideo))
 
 - `qwenimage21` (default) — Qwen-Image-2.1, GGUF 4-bit transformer + 4-bit text encoder, max 1024px (see [docs/QWENIMAGE21.md](docs/QWENIMAGE21.md))
 - `qwenimage21turbo` — Qwen-Image-2.1-Turbo, local Q4_K_S GGUF, eight-step sampling (see [docs/QWENIMAGE21-TURBO.md](docs/QWENIMAGE21-TURBO.md))

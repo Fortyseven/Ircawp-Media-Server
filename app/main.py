@@ -362,6 +362,8 @@ BACKEND_CAPABILITIES = {
     # Video (served by /videos/generations, not /images/*). Distilled and
     # CFG-free; `media` marks the output kind (default "image").
     "minimaxh3video": {"seed": True, "media": "video"},
+    # Fixed 4/6/8-step grid chosen in config; no per-request steps.
+    "minimaxh3flashvideo": {"seed": True, "steps": False, "media": "video"},
 }
 
 

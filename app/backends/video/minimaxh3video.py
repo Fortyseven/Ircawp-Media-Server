@@ -86,10 +86,10 @@ def _is_remote(path: str) -> bool:
     return "://" in path or path.lower().startswith(("hf.co/", "huggingface.co/"))
 
 
-def _local_file(path, label: str) -> str:
+def _local_file(path, label: str, backend: str) -> str:
     path = os.fspath(path)
     if _is_remote(path):
-        raise ValueError(f"minimaxh3video requires a local file for {label}, not a URL")
+        raise ValueError(f"{backend} requires a local file for {label}, not a URL")
     if not os.path.isfile(path):
         raise FileNotFoundError(f"{label}: {path}")
     return os.path.abspath(path)
@@ -99,19 +99,21 @@ class minimaxh3video(MediaBackend):
     model_id = "minimaxh3video"
     # Distilled, CFG-free, own sampler: no per-request scheduler.
     scheduler_family = None
+    # Model file set resolved at construction; variants point this elsewhere.
+    default_files = DEFAULT_FILES
 
     def __init__(self, backend_config: dict = {}):
         backend_config = dict(backend_config)
         super().__init__(backend_config)
 
         binary = _local_file(
-            backend_config.get("sd_server", DEFAULT_SD_SERVER), "sd_server"
+            backend_config.get("sd_server", DEFAULT_SD_SERVER), "sd_server", self.model_id
         )
         if not os.access(binary, os.X_OK):
             raise PermissionError(f"sd_server is not executable: {binary}")
         models = {
-            key: _local_file(backend_config.get(key, default), key)
-            for key, default in DEFAULT_FILES.items()
+            key: _local_file(backend_config.get(key, default), key, self.model_id)
+            for key, default in self.default_files.items()
         }
         self.ffmpeg = shutil.which(backend_config.get("ffmpeg", "ffmpeg"))
         if self.ffmpeg is None:
@@ -176,6 +178,14 @@ class minimaxh3video(MediaBackend):
                 return round(float(source["seconds"]) * FPS)
         return DEFAULT_FRAMES
 
+    def _steps(self, config: dict) -> int:
+        """Step count for a request (variants with a fixed schedule override this)."""
+        return int(self._setting(config, "steps", DEFAULT_STEPS))
+
+    def _sample_params(self, plan: dict) -> dict:
+        """The job body's `sample_params` for a planned request."""
+        return {"sample_steps": plan["steps"], "guidance": {"txt_cfg": 1.0}}
+
     def _plan(self, config: dict, batch_id) -> dict:
         width, height = snap_size(
             self._setting(config, "width", DEFAULT_WIDTH),
@@ -194,7 +204,7 @@ class minimaxh3video(MediaBackend):
             "width": width,
             "height": height,
             "frames": snap_frames(self._requested_frames(config)),
-            "steps": int(self._setting(config, "steps", DEFAULT_STEPS)),
+            "steps": self._steps(config),
             "seed": int(seed),
             "output_file": output_file,
         }
@@ -262,10 +272,7 @@ class minimaxh3video(MediaBackend):
             "video_frames": plan["frames"],
             "fps": FPS,
             "seed": plan["seed"],
-            "sample_params": {
-                "sample_steps": plan["steps"],
-                "guidance": {"txt_cfg": 1.0},
-            },
+            "sample_params": self._sample_params(plan),
             "output_format": "webm",
         }
         if keyframes:
