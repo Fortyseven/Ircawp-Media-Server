@@ -1,6 +1,7 @@
 <script>
     import MediaFrame from "./MediaFrame.svelte";
     import { extractImageFiles } from "../lib/clipboard-images.js";
+    import { createSelection } from "../lib/selection.js";
     import {
         getEntries,
         getTrayIds,
@@ -10,6 +11,7 @@
         entryKind,
         isAudioEntry,
         remove,
+        removeMany,
         clear,
     } from "../lib/media-bin.svelte.js";
 
@@ -52,6 +54,23 @@
         }
         clear(keep);
     }
+    // Ctrl+click toggles entries, Ctrl+Shift+click selects a range, and the
+    // header deletes the lot. Only what is shown and not in the editing queue
+    // can be selected, so a bulk delete never removes something unseen or in
+    // use. A plain click views an image and deselects.
+    const selection = createSelection();
+    const selectableIds = $derived(
+        visible.filter((e) => !traySet.has(e.id)).map((e) => e.id),
+    );
+
+    $effect(() => selection.prune(selectableIds));
+
+    function deleteSelected() {
+        const ids = selection.ids;
+        selection.clear();
+        removeMany(ids);
+    }
+
     let dragging = $state(false);
 
     let fileInput;
@@ -89,7 +108,12 @@
     }
 </script>
 
-<svelte:window onpaste={handlePaste} />
+<svelte:window
+    onpaste={handlePaste}
+    onkeydown={(e) => {
+        if (e.key === "Escape" && selection.size) selection.clear();
+    }}
+/>
 
 <section
     class="media-bin panel"
@@ -140,6 +164,22 @@
         </div>
         {#if entries.length}
             <div class="media-bin-actions">
+                {#if selection.size}
+                    <button
+                        type="button"
+                        class="ghost mono"
+                        onclick={() => selection.clear()}
+                    >
+                        deselect
+                    </button>
+                    <button
+                        type="button"
+                        class="ghost bulk-delete mono"
+                        onclick={deleteSelected}
+                    >
+                        delete {selection.size}
+                    </button>
+                {/if}
                 <button
                     type="button"
                     class="ghost mono"
@@ -178,7 +218,14 @@
                         ? "drag onto the voice field to speak in this voice"
                         : "drag into editing images, or onto the prompt to describe it"}
                     draggable
-                    onview={audio || !onview ? null : () => onview(entry)}
+                    selected={selection.has(entry.id)}
+                    onselect={(e) => selection.pick(e, entry.id, selectableIds)}
+                    onview={audio || !onview
+                        ? null
+                        : () => {
+                              selection.clear();
+                              onview(entry);
+                          }}
                     ondragstart={(e) => {
                         e.dataTransfer.setData(
                             audio ? BIN_AUDIO_TYPE : BIN_TYPE,

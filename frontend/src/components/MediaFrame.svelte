@@ -13,6 +13,11 @@
         alt = undefined,
         title = undefined,
         active = false,
+        // Part of a multi-selection (history / media bin).
+        selected = false,
+        // Called for a Ctrl/Cmd-click anywhere on the frame, instead of the
+        // click reaching the view button or the delete control.
+        onselect = null,
         draggable = false,
         // Marks a video entry (the poster gets a play mark).
         video = false,
@@ -29,9 +34,20 @@
     } = $props();
 </script>
 
+<!-- Capture phase, so a modifier-click selects without also viewing,
+     playing or deleting whatever it landed on. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
 <div
     class="frame"
     class:active
+    class:selected
+    onclickcapture={(e) => {
+        if (onselect && (e.ctrlKey || e.metaKey)) {
+            e.preventDefault();
+            e.stopPropagation();
+            onselect(e);
+        }
+    }}
     class:video
     class:audio={audioMark}
     {draggable}

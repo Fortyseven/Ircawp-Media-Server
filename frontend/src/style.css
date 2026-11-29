@@ -1064,6 +1064,17 @@ body {
   border-color: rgba(224, 90, 78, 0.4);
 }
 
+.ghost.bulk-delete {
+  color: var(--danger);
+  border-color: rgba(224, 90, 78, 0.4);
+}
+
+.head-actions {
+  display: flex;
+  align-items: baseline;
+  gap: 0.3rem;
+}
+
 .ghost:disabled {
   opacity: 0.45;
   cursor: not-allowed;
@@ -1115,6 +1126,45 @@ body {
 .frame:hover {
   transform: translateX(2px);
   border-color: var(--amber);
+}
+
+/* Multi-select: same amber family as the active frame, plus a tick, so a
+   selection and the frame being viewed stay distinguishable at a glance. */
+.frame.selected {
+  border-color: var(--amber-bright);
+  box-shadow: 0 0 0 2px var(--amber);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.frame.selected::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  background: var(--amber-dim);
+  pointer-events: none;
+}
+
+.frame.selected::after {
+  content: "✓";
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 2;
+  width: 1.1rem;
+  height: 1.1rem;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 0.7rem;
+  background: var(--amber-bright);
+  color: var(--bg-deep);
+  pointer-events: none;
+}
+
+.frame.selected .frame-badge {
+  left: 1.7rem;
 }
 
 .frame.active {

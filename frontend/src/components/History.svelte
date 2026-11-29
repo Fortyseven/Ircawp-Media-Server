@@ -2,6 +2,7 @@
     import MediaFrame from "./MediaFrame.svelte";
     import { POSTER_PLACEHOLDER } from "../lib/video.js";
     import { AUDIO_PLACEHOLDER } from "../lib/audio-options.js";
+    import { createSelection } from "../lib/selection.js";
 
     const HISTORY_TYPE = "application/x-ircawp-history";
 
@@ -10,6 +11,7 @@
         activeId = null,
         onview,
         ondelete,
+        ondeletemany,
         onclear,
         onuseprompt,
         onusenegative,
@@ -62,6 +64,65 @@
         return item.model + (item.images.length > 1 ? ` ×${item.images.length}` : "");
     }
 
+    // Ctrl+click toggles frames, Ctrl+Shift+click selects a range, and the
+    // header offers to delete the lot. A plain click views and deselects.
+    const selection = createSelection();
+    const itemIds = $derived(items.map((i) => i.id));
+
+    $effect(() => selection.prune(itemIds));
+
+    async function deleteSelected() {
+        const ids = selection.ids;
+        selection.clear();
+        await ondeletemany(ids);
+    }
+
+    // Arrow keys step through history and view each entry, from anywhere that
+    // isn't using the arrows itself (a text field, a select, a media player's
+    // seek bar). Up/Left is the previous entry in the strip, Down/Right the
+    // next; the strip is a column on desktop and a row on narrow screens, so
+    // all four work. With nothing from history on screen yet, any arrow lands
+    // on the first entry.
+    const ARROW_STEP = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 };
+
+    function handleArrowKey(event) {
+        const step = ARROW_STEP[event.key];
+        if (!step || !items.length) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (
+            event.target instanceof Element &&
+            event.target.closest(
+                "input, textarea, select, video, audio, [contenteditable]",
+            )
+        ) {
+            return;
+        }
+
+        const current = items.findIndex((i) => i.id === activeId);
+        const next =
+            current === -1
+                ? 0
+                : Math.min(Math.max(current + step, 0), items.length - 1);
+
+        event.preventDefault();
+        if (next === current) return;
+        selection.clear();
+        closeMenu();
+        onview(items[next]);
+    }
+
+    // Keep the viewed entry on screen as the arrows walk through a strip that
+    // scrolls.
+    let filmstrip = $state(null);
+
+    $effect(() => {
+        activeId;
+        filmstrip?.querySelector(".frame.active")?.scrollIntoView?.({
+            block: "nearest",
+            inline: "nearest",
+        });
+    });
+
     function toggleMenu(id, e) {
         if (openMenuId === id) {
             openMenuId = null;
@@ -77,20 +138,41 @@
     }
 </script>
 
-<svelte:window onclick={closeMenu} />
+<svelte:window
+    onclick={closeMenu}
+    onkeydown={(e) => {
+        if (e.key === "Escape" && selection.size) selection.clear();
+        handleArrowKey(e);
+    }}
+/>
 
 {#if items.length}
     <section class="history">
         <div class="history-head">
             <h2 class="mono">history · {items.length}</h2>
-            <button
-                class="ghost mono"
-                onclick={onclear}>clear all</button
-            >
+            <div class="head-actions">
+                {#if selection.size}
+                    <button
+                        class="ghost mono"
+                        onclick={() => selection.clear()}
+                        >deselect</button
+                    >
+                    <button
+                        class="ghost bulk-delete mono"
+                        onclick={deleteSelected}
+                        >delete {selection.size}</button
+                    >
+                {/if}
+                <button
+                    class="ghost mono"
+                    onclick={onclear}>clear all</button
+                >
+            </div>
         </div>
 
         <div
             class="filmstrip"
+            bind:this={filmstrip}
             onscroll={closeMenu}
         >
             <div class="strip-track">
@@ -101,6 +183,8 @@
                         alt={item.prompt}
                         title={itemTooltip(item)}
                         active={item.id === activeId}
+                        selected={selection.has(item.id)}
+                        onselect={(e) => selection.pick(e, item.id, itemIds)}
                         video={item.kind === "video"}
                         audioMark={item.kind === "audio"}
                         badge={item.kind === "video" && item.video?.expired
@@ -114,7 +198,10 @@
                             );
                             e.dataTransfer.effectAllowed = "copy";
                         }}
-                        onview={() => onview(item)}
+                        onview={() => {
+                            selection.clear();
+                            onview(item);
+                        }}
                         ondelete={() => ondelete(item.id)}
                     >
                         <div class="frame-menu">

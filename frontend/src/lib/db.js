@@ -118,6 +118,13 @@ export async function deleteGeneration(id) {
     await toPromise(store(db, "readwrite").delete(id));
 }
 
+// One transaction for a whole multi-select, so it lands all or nothing.
+export async function deleteGenerations(ids) {
+    const db = await openDB();
+    const generations = store(db, "readwrite");
+    await Promise.all(ids.map((id) => toPromise(generations.delete(id))));
+}
+
 export async function clearHistory() {
     const db = await openDB();
     await toPromise(store(db, "readwrite").clear());

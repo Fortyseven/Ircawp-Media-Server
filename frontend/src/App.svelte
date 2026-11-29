@@ -25,6 +25,7 @@
         getGenerations,
         addGeneration,
         deleteGeneration,
+        deleteGenerations,
         clearHistory,
     } from "./lib/db.js";
     import { hasLegacyImages, migrateDraft } from "./lib/draft.js";
@@ -430,6 +431,11 @@
         refreshHistory();
     }
 
+    async function handleDeleteMany(ids) {
+        await deleteGenerations(ids);
+        refreshHistory();
+    }
+
     async function handleClear() {
         await clearHistory();
         refreshHistory();
@@ -564,6 +570,7 @@
             activeId={results?.id ?? null}
             onview={viewHistoryItem}
             ondelete={handleDelete}
+            ondeletemany={handleDeleteMany}
             onclear={handleClear}
             onuseprompt={handleUsePrompt}
             onusenegative={handleUseNegativePrompt}

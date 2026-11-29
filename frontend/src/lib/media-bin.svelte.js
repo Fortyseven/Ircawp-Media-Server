@@ -222,6 +222,22 @@ export async function remove(id) {
     );
 }
 
+// Remove several entries at once (a multi-select), in one transaction.
+export async function removeMany(ids) {
+    const doomed = new Set(ids.filter((id) => byId.has(id)));
+    if (!doomed.size) return;
+    for (const id of doomed) {
+        hashIndex.delete(byId.get(id).hash);
+        byId.delete(id);
+    }
+    entries = entries.filter((e) => !doomed.has(e.id));
+    const db = await openDB();
+    const bin = db
+        .transaction(MEDIA_BIN_STORE, "readwrite")
+        .objectStore(MEDIA_BIN_STORE);
+    await Promise.all([...doomed].map((id) => toPromise(bin.delete(id))));
+}
+
 // Clear the bin except for the given ids (e.g. entries still referenced
 // by the editing tray, which are protected from deletion).
 export async function clear(excludeIds = new Set()) {
