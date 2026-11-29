@@ -13,7 +13,7 @@
         clear,
     } from "../lib/media-bin.svelte.js";
 
-    let { onimportfromhistory } = $props();
+    let { onimportfromhistory, onview = null } = $props();
 
     const BIN_TYPE = "application/x-ircawp-bin";
     // Audio clips drag under their own type so the image drop targets (editing
@@ -178,6 +178,7 @@
                         ? "drag onto the voice field to speak in this voice"
                         : "drag into editing images, or onto the prompt to describe it"}
                     draggable
+                    onview={audio || !onview ? null : () => onview(entry)}
                     ondragstart={(e) => {
                         e.dataTransfer.setData(
                             audio ? BIN_AUDIO_TYPE : BIN_TYPE,

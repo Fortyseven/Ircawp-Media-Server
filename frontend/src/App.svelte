@@ -362,6 +362,24 @@
         results = item;
     }
 
+    // A media bin picture opens in the same viewer as a history entry, so it
+    // gets the zoom and pan tools. It is shaped like a result but is not one:
+    // no id (nothing in history lights up), no prompt, no seed.
+    function viewBinEntry(entry) {
+        results = {
+            kind: "image",
+            model: "media bin",
+            prompt: "",
+            created: entry.addedAt,
+            images: [
+                {
+                    b64_json: entry.dataUrl.slice(entry.dataUrl.indexOf(",") + 1),
+                    mime: entry.mime,
+                },
+            ],
+        };
+    }
+
     function handleUsePrompt(prompt) {
         promptFormRef?.setPrompt(prompt);
     }
@@ -536,7 +554,10 @@
             </div>
         </section>
 
-        <MediaBin onimportfromhistory={handleImportFromHistory} />
+        <MediaBin
+            onimportfromhistory={handleImportFromHistory}
+            onview={viewBinEntry}
+        />
 
         <History
             items={history}

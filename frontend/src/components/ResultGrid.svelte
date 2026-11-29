@@ -271,6 +271,17 @@
         return `width: ${dims.width * level}px; max-width: none; height: auto; flex: none;`;
     }
 
+    // Generated images are PNGs; a picture viewed from the media bin carries
+    // whatever type it was added as.
+    function imageUrl(img) {
+        return `data:${img.mime ?? "image/png"};base64,${img.b64_json}`;
+    }
+
+    function imageExtension(img) {
+        const subtype = (img.mime ?? "image/png").split("/")[1] ?? "png";
+        return subtype === "jpeg" ? "jpg" : subtype.split("+")[0];
+    }
+
     function saveSourceDimensions(event) {
         sourceDimensions = {
             width: event.currentTarget.naturalWidth,
@@ -463,8 +474,10 @@
                         class:panning={panning?.index === i}
                         src={comparing && sourceImage
                             ? sourceImage
-                            : `data:image/png;base64,${img.b64_json}`}
-                        alt={comparing ? "Original input image" : result.prompt}
+                            : imageUrl(img)}
+                        alt={comparing
+                            ? "Original input image"
+                            : result.prompt || result.model}
                         style={zoomStyle(i) ??
                             (comparing ? comparisonStyle(i) : undefined)}
                         onpointerdown={(event) => handlePointerDown(i, event)}
@@ -496,8 +509,8 @@
                     {/if}
                     <a
                         class="dl"
-                        href="data:image/png;base64,{img.b64_json}"
-                        download="ircawp-{result.created}-{i + 1}.png"
+                        href={imageUrl(img)}
+                        download="ircawp-{result.created}-{i + 1}.{imageExtension(img)}"
                     >
                         download
                     </a>
@@ -514,7 +527,7 @@
         </p>
     {/if}
 
-    {#if !isUpscale}
+    {#if !isUpscale && result.prompt}
         <p class="prompt-line">“{result.prompt}”</p>
     {/if}
 {/if}
