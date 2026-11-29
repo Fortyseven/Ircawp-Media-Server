@@ -132,8 +132,128 @@
         );
     }
 
+    // ── copy the zoomed view ───────────────────────────────────
+
+    // The frame of each image, and which one was zoomed last: Ctrl+C copies
+    // that one when several are on screen.
+    let shotViews = $state([]);
+    let lastZoomed = null;
+    let copyNote = $state(null);
+    let copyNoteTimer;
+
+    function copyIndex() {
+        if (lastZoomed !== null && zoom[lastZoomed] != null) return lastZoomed;
+        const first = Object.keys(zoom)[0];
+        return first === undefined ? null : Number(first);
+    }
+
+    function showCopyNote(index, text) {
+        copyNote = { index, text };
+        clearTimeout(copyNoteTimer);
+        copyNoteTimer = setTimeout(() => (copyNote = null), 2500);
+    }
+
+    // Draw exactly what the frame is showing: the part of the picture that
+    // is inside the frame right now, at screen size (times the display's pixel
+    // ratio). It paints whichever picture is on screen, so with z held it is
+    // the original, framed identically to the output.
+    function renderZoomedView(index) {
+        const frame = shotViews[index];
+        const img = frame?.querySelector("img");
+        if (!img || !img.naturalWidth) return null;
+
+        const view = frame.getBoundingClientRect();
+        const box = img.getBoundingClientRect();
+        const left = Math.max(box.left, view.left);
+        const top = Math.max(box.top, view.top);
+        // clientWidth/Height leave out the scrollbars.
+        const right = Math.min(box.right, view.left + frame.clientWidth);
+        const bottom = Math.min(box.bottom, view.top + frame.clientHeight);
+        if (right <= left || bottom <= top) return null;
+
+        const scaleX = img.naturalWidth / box.width;
+        const scaleY = img.naturalHeight / box.height;
+        const ratio = window.devicePixelRatio || 1;
+
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.round((right - left) * ratio);
+        canvas.height = Math.round((bottom - top) * ratio);
+        canvas.getContext("2d").drawImage(
+            img,
+            (left - box.left) * scaleX,
+            (top - box.top) * scaleY,
+            (right - left) * scaleX,
+            (bottom - top) * scaleY,
+            0,
+            0,
+            canvas.width,
+            canvas.height,
+        );
+        return canvas;
+    }
+
+    // Not zoomed, there is no "view" to speak of: copy the whole picture at
+    // its own resolution.
+    function renderWholeImage(index) {
+        const img = shotViews[index]?.querySelector("img");
+        if (!img || !img.naturalWidth) return null;
+        const canvas = document.createElement("canvas");
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        canvas.getContext("2d").drawImage(img, 0, 0);
+        return canvas;
+    }
+
+    async function copyView(index) {
+        try {
+            const canvas =
+                zoom[index] != null
+                    ? renderZoomedView(index)
+                    : renderWholeImage(index);
+            if (!canvas) throw new Error("nothing to copy");
+            // The async clipboard only exists on https or localhost.
+            if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+                throw new Error("clipboard needs https or localhost");
+            }
+            const blob = await new Promise((resolve, reject) =>
+                canvas.toBlob(
+                    (b) => (b ? resolve(b) : reject(new Error("encode failed"))),
+                    "image/png",
+                ),
+            );
+            await navigator.clipboard.write([
+                new ClipboardItem({ "image/png": blob }),
+            ]);
+            showCopyNote(index, "copied view");
+        } catch (error) {
+            showCopyNote(index, `copy failed: ${error.message}`);
+        }
+    }
+
+    // Ctrl+C belongs to us only while a picture is zoomed and the user isn't
+    // copying something else (selected text, a field's contents).
+    function handleCopyKey(event) {
+        if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
+            return false;
+        }
+        if (event.key.toLowerCase() !== "c") return false;
+        const index = copyIndex();
+        if (index === null) return false;
+        if (window.getSelection()?.toString()) return false;
+        if (
+            event.target instanceof Element &&
+            event.target.closest("input, textarea, select, [contenteditable]")
+        ) {
+            return false;
+        }
+        event.preventDefault();
+        copyView(index);
+        return true;
+    }
+
     function handleKeyDown(event) {
         altHeld = event.altKey;
+        if (handleCopyKey(event)) return;
 
         if (event.code === "Space" && spaceIsOurs(event)) {
             if (event.ctrlKey) {
@@ -253,6 +373,7 @@
             delete zoom[index];
         } else {
             zoom[index] = next;
+            lastZoomed = index;
         }
         await tick();
 
@@ -462,6 +583,7 @@
                 <div
                     class="shot-view"
                     class:zoomed={zoom[i] != null}
+                    bind:this={shotViews[i]}
                 >
                     <!-- Zoom and pan are pointer conveniences gated on held
                          keys; the picture itself is not a control. -->
@@ -507,13 +629,32 @@
                             title={img.revised_prompt}>revised</span
                         >
                     {/if}
-                    <a
-                        class="dl"
-                        href={imageUrl(img)}
-                        download="ircawp-{result.created}-{i + 1}.{imageExtension(img)}"
-                    >
-                        download
-                    </a>
+                    <span class="caption-actions">
+                        {#if copyNote?.index === i}
+                            <span class="copy-note">{copyNote.text}</span>
+                        {/if}
+                        <button
+                            type="button"
+                            class="dl"
+                            title={zoom[i] != null
+                                ? "copy the zoomed view to the clipboard (ctrl+c)"
+                                : "copy the image to the clipboard"}
+                            onclick={(event) => {
+                                // Leave focus free for the space/arrow keys.
+                                event.currentTarget.blur();
+                                copyView(i);
+                            }}
+                        >
+                            copy
+                        </button>
+                        <a
+                            class="dl"
+                            href={imageUrl(img)}
+                            download="ircawp-{result.created}-{i + 1}.{imageExtension(img)}"
+                        >
+                            download
+                        </a>
+                    </span>
                 </figcaption>
             </figure>
         {/each}
@@ -522,7 +663,7 @@
 
     {#if !isVideo && !isAudio}
         <p class="comparison-hint mono">
-            ctrl+space click to zoom · +alt to zoom out · space drag to pan{#if sourceImage}
+            ctrl+space click to zoom · +alt to zoom out · space drag to pan · ctrl+c copy zoomed view{#if sourceImage}
                 · hold z to compare original{/if}
         </p>
     {/if}

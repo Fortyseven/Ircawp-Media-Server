@@ -837,6 +837,30 @@ body {
   border-bottom: 1px dotted var(--dim);
 }
 
+.shot .caption-actions {
+  /* Flush right whether or not a label sits on the left (z held, zoom level,
+     "revised"), so the buttons don't jump when the label comes and goes. */
+  margin-left: auto;
+  display: flex;
+  align-items: baseline;
+  gap: 0.9rem;
+}
+
+.shot .copy-note {
+  color: var(--amber);
+}
+
+/* The copy button wears the same dotted underline as the download link. */
+.shot button.dl {
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted var(--dim);
+  border-radius: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
 .shot .dl:hover {
   color: var(--amber-bright);
   border-color: var(--amber);
