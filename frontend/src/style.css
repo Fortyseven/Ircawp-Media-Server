@@ -728,6 +728,52 @@ body {
   object-fit: contain;
 }
 
+/* Wraps the picture so a zoomed image scrolls inside its frame. Fitted, it is
+   a plain flex column and the <img> fills it exactly as it did before. */
+.shot-view {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  /* Fast zoom clicks are double-clicks, and a double-click here would
+     otherwise select the surrounding text; dragging to pan likewise. */
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+/* Zoomed: the <img> takes an explicit pixel width (inline style) and the
+   frame scrolls. Auto margins centre a small dimension without clipping a
+   large one. */
+.shot-view.zoomed {
+  flex-direction: row;
+  overflow: auto;
+}
+
+.shot-view.zoomed img {
+  margin: auto;
+}
+
+/* The cursor only changes while the matching key is held. */
+.shot img.zoom-in {
+  cursor: zoom-in;
+}
+
+.shot img.zoom-out {
+  cursor: zoom-out;
+}
+
+.shot img.pan {
+  cursor: grab;
+}
+
+.shot img.panning {
+  cursor: grabbing;
+}
+
+.shot .zoom-label {
+  color: var(--amber);
+}
+
 .shot video {
   display: block;
   width: 100%;

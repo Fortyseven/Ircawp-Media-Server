@@ -1,5 +1,7 @@
 <script>
+    import { tick } from "svelte";
     import { speechExtension } from "../lib/audio-options.js";
+    import { stepZoom, zoomLabel } from "../lib/zoom.js";
 
     let { result = null } = $props();
 
@@ -23,6 +25,23 @@
     let videoEl = $state(null);
     // Real frame size and length, known once the browser has read the file.
     let videoInfo = $state(null);
+
+    // Per-image zoom level (see lib/zoom.js); absent means "fit the window".
+    // It belongs to one result: a different history entry or a fresh
+    // generation starts fitted again. `.pre` so the new image never gets a
+    // frame at the old zoom.
+    let zoom = $state({});
+    let altHeld = $state(false);
+    // Ctrl+Space held: clicking zooms (Alt: out). Plain Space held: dragging
+    // pans a zoomed picture. `panning` is the drag in progress, if any.
+    let zoomArmed = $state(false);
+    let spaceHeld = $state(false);
+    let panning = $state(null);
+
+    $effect.pre(() => {
+        result;
+        zoom = {};
+    });
 
     $effect(() => {
         result;
@@ -100,7 +119,38 @@
         return `${info.width}×${info.height} · ${info.duration.toFixed(2)} s · ${fps} fps`;
     }
 
+    // Space and Ctrl+Space belong to the zoom tools only when typing or a
+    // control isn't using them, and only for pictures.
+    function spaceIsOurs(event) {
+        if (isVideo || isAudio) return false;
+        const target = event.target;
+        return !(
+            target instanceof Element &&
+            target.closest(
+                "input, textarea, select, button, a, video, audio, [contenteditable]",
+            )
+        );
+    }
+
     function handleKeyDown(event) {
+        altHeld = event.altKey;
+
+        if (event.code === "Space" && spaceIsOurs(event)) {
+            if (event.ctrlKey) {
+                // Magnifier: click to zoom in, with Alt to zoom out.
+                event.preventDefault();
+                zoomArmed = true;
+                return;
+            }
+            if (!event.metaKey && !event.altKey) {
+                // Hand: drag a zoomed picture around. Swallow the key so the
+                // page doesn't scroll, whether or not anything is zoomed yet.
+                event.preventDefault();
+                spaceHeld = true;
+                return;
+            }
+        }
+
         if (event.target instanceof HTMLTextAreaElement) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
 
@@ -111,7 +161,114 @@
     }
 
     function handleKeyUp(event) {
+        altHeld = event.altKey;
+        if (event.code === "Space") {
+            zoomArmed = false;
+            spaceHeld = false;
+        }
+        if (event.key === "Control") zoomArmed = false;
         if (event.key.toLowerCase() === "z") comparing = false;
+    }
+
+    function releaseKeys() {
+        comparing = false;
+        zoomArmed = false;
+        spaceHeld = false;
+        altHeld = false;
+        panning = null;
+    }
+
+    // The scale at which image `index` exactly fits its frame. Measured from
+    // the viewport wrapper rather than the <img>, because a zoomed <img> is
+    // no longer the size of the frame.
+    function fitScale(index, viewport) {
+        const dims = outputDimensions[index];
+        if (!dims || !viewport) return 0;
+        return Math.min(
+            viewport.offsetWidth / dims.width,
+            viewport.offsetHeight / dims.height,
+        );
+    }
+
+    // Drag-to-pan while Space is held over a zoomed picture.
+    function handlePointerDown(index, event) {
+        if (!spaceHeld || zoom[index] == null) return;
+        const viewport = event.currentTarget.parentElement;
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+        panning = {
+            index,
+            x: event.clientX,
+            y: event.clientY,
+            left: viewport.scrollLeft,
+            top: viewport.scrollTop,
+        };
+    }
+
+    function handlePointerMove(event) {
+        if (!panning) return;
+        const viewport = event.currentTarget.parentElement;
+        viewport.scrollLeft = panning.left - (event.clientX - panning.x);
+        viewport.scrollTop = panning.top - (event.clientY - panning.y);
+    }
+
+    function handlePointerUp() {
+        panning = null;
+    }
+
+    // With Ctrl+Space held, a click zooms in a step and an Alt-click zooms
+    // out; zooming out far enough lands back on fit. The point under the
+    // pointer stays under the pointer.
+    async function handleZoomClick(index, event) {
+        if (!zoomArmed || comparing) return;
+        const img = event.currentTarget;
+        const viewport = img.parentElement;
+        const dims = outputDimensions[index];
+        const fit = fitScale(index, viewport);
+        if (!dims || !(fit > 0)) return;
+
+        const before = zoom[index] ?? fit;
+        const next = stepZoom(
+            zoom[index] ?? null,
+            fit,
+            event.altKey ? "out" : "in",
+        );
+        if (next === (zoom[index] ?? null)) return;
+
+        // Where the pointer sits on the picture itself, as a fraction. A
+        // fitted picture is letterboxed inside its <img> box, so find the
+        // picture's own edges first.
+        const rect = img.getBoundingClientRect();
+        const shownWidth = dims.width * before;
+        const shownHeight = dims.height * before;
+        const left = rect.left + (rect.width - shownWidth) / 2;
+        const top = rect.top + (rect.height - shownHeight) / 2;
+        const fx = Math.min(Math.max((event.clientX - left) / shownWidth, 0), 1);
+        const fy = Math.min(Math.max((event.clientY - top) / shownHeight, 0), 1);
+
+        const view = viewport.getBoundingClientRect();
+        const pointerX = event.clientX - view.left;
+        const pointerY = event.clientY - view.top;
+
+        if (next === null) {
+            delete zoom[index];
+        } else {
+            zoom[index] = next;
+        }
+        await tick();
+
+        if (next !== null) {
+            viewport.scrollLeft = fx * dims.width * next - pointerX;
+            viewport.scrollTop = fy * dims.height * next - pointerY;
+        }
+    }
+
+    // Both the output and the original are drawn at the output's zoomed size,
+    // so holding z flips between them at identical framing and scroll.
+    function zoomStyle(index) {
+        const level = zoom[index];
+        const dims = outputDimensions[index];
+        if (level == null || !dims) return undefined;
+        return `width: ${dims.width * level}px; max-width: none; height: auto; flex: none;`;
     }
 
     function saveSourceDimensions(event) {
@@ -148,7 +305,7 @@
 <svelte:window
     onkeydown={handleKeyDown}
     onkeyup={handleKeyUp}
-    onblur={() => (comparing = false)}
+    onblur={releaseKeys}
 />
 
 {#if result}
@@ -291,25 +448,46 @@
     >
         {#each result.images as img, i}
             <figure class="shot">
-                <img
-                    src={comparing && sourceImage
-                        ? sourceImage
-                        : `data:image/png;base64,${img.b64_json}`}
-                    alt={comparing ? "Original input image" : result.prompt}
-                    style={comparing ? comparisonStyle(i) : undefined}
-                    onload={(event) => {
-                        if (comparing) {
-                            saveSourceDimensions(event);
-                        } else {
-                            saveOutputDimensions(i, event);
-                        }
-                    }}
-                />
+                <div
+                    class="shot-view"
+                    class:zoomed={zoom[i] != null}
+                >
+                    <!-- Zoom and pan are pointer conveniences gated on held
+                         keys; the picture itself is not a control. -->
+                    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+                    <img
+                        draggable="false"
+                        class:zoom-in={zoomArmed && !altHeld}
+                        class:zoom-out={zoomArmed && altHeld}
+                        class:pan={!zoomArmed && spaceHeld && zoom[i] != null}
+                        class:panning={panning?.index === i}
+                        src={comparing && sourceImage
+                            ? sourceImage
+                            : `data:image/png;base64,${img.b64_json}`}
+                        alt={comparing ? "Original input image" : result.prompt}
+                        style={zoomStyle(i) ??
+                            (comparing ? comparisonStyle(i) : undefined)}
+                        onpointerdown={(event) => handlePointerDown(i, event)}
+                        onpointermove={handlePointerMove}
+                        onpointerup={handlePointerUp}
+                        onpointercancel={handlePointerUp}
+                        onclick={(event) => handleZoomClick(i, event)}
+                        onload={(event) => {
+                            if (comparing) {
+                                saveSourceDimensions(event);
+                            } else {
+                                saveOutputDimensions(i, event);
+                            }
+                        }}
+                    />
+                </div>
                 <figcaption class="mono">
                     {#if comparing}
                         <span class="comparison-label"
                             >original · release z</span
                         >
+                    {:else if zoom[i] != null}
+                        <span class="zoom-label">{zoomLabel(zoom[i])}</span>
                     {:else if img.revised_prompt}
                         <span
                             class="revised"
@@ -329,8 +507,11 @@
     </div>
     {/if}
 
-    {#if sourceImage}
-        <p class="comparison-hint mono">hold z to compare original</p>
+    {#if !isVideo && !isAudio}
+        <p class="comparison-hint mono">
+            ctrl+space click to zoom · +alt to zoom out · space drag to pan{#if sourceImage}
+                · hold z to compare original{/if}
+        </p>
     {/if}
 
     {#if !isUpscale}
