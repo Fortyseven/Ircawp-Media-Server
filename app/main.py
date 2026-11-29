@@ -43,11 +43,18 @@ os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
 from app.backends.audio.encoding import encode_speech, media_type
 from app.backends.MediaBackend import GenerationCancelled
+from app.backends.upscale import (
+    DEFAULT_CREATIVITY,
+    DEFAULT_MAX_OUTPUT_EDGE,
+    DEFAULT_UPSCALE_FACTOR,
+    validate_output_size,
+)
 from app.backends.schedulers import scheduler_names
 from app.models import (
     Image,
     ImageEditRequest,
     ImageGenerationRequest,
+    ImageUpscaleRequest,
     ImagesResponse,
     PromptRewriteRequest,
     SpeechRequest,
@@ -381,12 +388,21 @@ BACKEND_CAPABILITIES = {
     # Text-to-speech (served by /audio/speech). `cpu` marks a backend that uses
     # no VRAM: it is never evicted by, and never evicts, a GPU model.
     "pockettts": {"seed": True, "steps": False, "media": "audio", "cpu": True},
+    # Upscaler (served by /images/upscales): one image in, no prompt, no seed
+    # (deterministic) and no step count. `upscale` advertises the knobs.
+    "kandinskyimagesr": {
+        "seed": False,
+        "steps": False,
+        "media": "upscale",
+        "upscale": {"factors": [1, 2, 4], "creativity": [0, 8]},
+    },
 }
 
 # Where each non-image media kind is generated.
 MEDIA_ROUTES = {
     "video": "/videos/generations",
     "audio": "/audio/speech",
+    "upscale": "/images/upscales",
 }
 
 
@@ -412,7 +428,9 @@ def _reject_non_image_backend(backend_id: str) -> None:
     if media != "image":
         raise HTTPException(
             status_code=400,
-            detail=f"'{backend_id}' is a {media} backend — use POST {MEDIA_ROUTES[media]}",
+            detail=f"'{backend_id}' is an {media} backend — use POST {MEDIA_ROUTES[media]}"
+            if media[0] in "aeiou"
+            else f"'{backend_id}' is a {media} backend — use POST {MEDIA_ROUTES[media]}",
         )
 
 
@@ -436,6 +454,18 @@ def _default_backend_for(media: str) -> str:
     return candidates[0]
 
 
+def _upscale_capabilities(backend_id: str, caps: dict) -> dict:
+    """Static ranges plus this deployment's defaults and output cap, so a client
+    can pre-fill its form and warn before the server would reject a request."""
+    configured = (CONFIG.get("backends") or {}).get(backend_id) or {}
+    return {
+        **caps["upscale"],
+        "default_factor": configured.get("upscale_factor", DEFAULT_UPSCALE_FACTOR),
+        "default_creativity": configured.get("creativity", DEFAULT_CREATIVITY),
+        "max_output_edge": configured.get("max_output_edge", DEFAULT_MAX_OUTPUT_EDGE),
+    }
+
+
 def _backend_capabilities(backend_id: str) -> dict:
     """Client-facing capability flags for one backend (see BACKEND_CAPABILITIES)."""
     caps = BACKEND_CAPABILITIES.get(backend_id, {})
@@ -447,6 +477,7 @@ def _backend_capabilities(backend_id: str) -> dict:
         "steps": caps.get("steps", True),
         "negative_prompt": caps.get("negative_prompt", False),
         "schedulers": scheduler_names(caps.get("scheduler_family")),
+        **({"upscale": _upscale_capabilities(backend_id, caps)} if "upscale" in caps else {}),
     }
 
 
@@ -674,10 +705,10 @@ async def health():
 
 
 @app.get("/backends")
-async def backends(media: Literal["image", "video", "audio", "all"] = "image"):
+async def backends(media: Literal["image", "video", "audio", "upscale", "all"] = "image"):
     """Configured backends. Image backends by default, so existing clients never
-    see a model they cannot drive; `?media=video`, `?media=audio` or `?media=all`
-    widens it."""
+    see a model they cannot drive; `?media=video`, `?media=audio`, `?media=upscale`
+    or `?media=all` widens it."""
     configured = sorted(
         backend_id
         for backend_id in (CONFIG.get("backends") or {})
@@ -1336,6 +1367,111 @@ async def images_edits(req: ImageEditRequest) -> ImagesResponse:
 
     finally:
         # Cleanup input temp files
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        _release_backend(backend_id)
+        _unregister_cancellation(req.request_id, cancellation_event)
+        _unregister_progress(req.request_id)
+
+
+@app.post("/images/upscales", response_model=ImagesResponse)
+async def images_upscales(req: ImageUpscaleRequest) -> ImagesResponse:
+    """Upscale or enhance one image (no prompt). Returns the same ImagesResponse
+    as the other image routes; the output is always an RGB PNG (alpha is dropped).
+
+    Held open for the whole job; progress is reported per tile at
+    /images/progress/{request_id} and cancellation works like the other routes.
+    """
+    if not req.image.image_url:
+        raise HTTPException(status_code=400, detail="An input image is required")
+
+    backend_id = req.model or _default_backend_for("upscale")
+    if _backend_media(backend_id) != "upscale":
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{backend_id}' is not an upscaler — "
+            f"use {MEDIA_ROUTES.get(_backend_media(backend_id), '/images/generations')}",
+        )
+
+    backend_config = CONFIG.get("backends", {}).get(backend_id, {})
+    factor = req.upscale_factor or backend_config.get(
+        "upscale_factor", DEFAULT_UPSCALE_FACTOR
+    )
+    image_bytes = _decode_image_url(req.image.image_url)
+    try:
+        with PILImage.open(BytesIO(image_bytes)) as source:
+            width, height = source.size
+    except Exception:
+        raise HTTPException(status_code=400, detail="Input is not a readable image")
+    # Checked before the (slow) model load so an oversized request fails fast.
+    try:
+        validate_output_size(
+            width,
+            height,
+            factor,
+            backend_config.get("max_output_edge", DEFAULT_MAX_OUTPUT_EDGE),
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    cancellation_event = _register_cancellation(req.request_id)
+    progress_state = _register_progress(req.request_id, 1)
+    temp_dir = Path(tempfile.mkdtemp())
+    output_file = str(_new_temp_file())
+    _acquire_backend(backend_id)
+    try:
+        try:
+            backend = get_backend(backend_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Backend '{backend_id}' failed to load: {e}")
+            raise HTTPException(status_code=500, detail=f"Backend load failed: {e}")
+
+        input_path = temp_dir / "input.png"
+        input_path.write_bytes(image_bytes)
+
+        extra: dict = {}
+        if req.upscale_factor is not None:
+            extra["upscale_factor"] = req.upscale_factor
+        if req.creativity is not None:
+            extra["creativity"] = req.creativity
+        config = _build_backend_config(
+            backend_id=backend_id,
+            size=None,
+            output_size=None,
+            true_cfg_scale=None,
+            seed=None,
+            quality=None,
+            output_file=output_file,
+            extra=extra,
+        )
+        config["cancellation_event"] = cancellation_event
+        if progress_state is not None:
+            progress_state.update(image_index=0, step=0, total_steps=0)
+        config["progress_state"] = progress_state
+
+        console.log(
+            f"[cyan]Upscaling {width}x{height} x{factor} with {backend_id}"
+            + (f" (creativity {req.creativity})" if req.verbose else "")
+        )
+        try:
+            result = await asyncio.to_thread(
+                backend.execute, prompt="", config=config, media=[str(input_path)]
+            )
+            image_path = result[0] if isinstance(result, tuple) else result
+            console.log("[green]Upscaled")
+            return ImagesResponse(
+                created=int(time.time()), data=[_image_to_response(image_path)]
+            )
+        except GenerationCancelled:
+            raise HTTPException(status_code=409, detail="Generation cancelled")
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Upscale failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        Path(output_file).unlink(missing_ok=True)
         shutil.rmtree(temp_dir, ignore_errors=True)
         _release_backend(backend_id)
         _unregister_cancellation(req.request_id, cancellation_event)

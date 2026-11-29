@@ -157,6 +157,19 @@ backends:
         # Sampling knobs (model defaults shown).
         # temperature: 0.7
         # lsd_decode_steps: 1
+    # Kandinsky-ImageSR-2.0: upscaler (x1 enhance / x2 / x4), no prompt. Served by
+    # POST /images/upscales and listed only for `GET /backends?media=upscale`.
+    # Needs the local bundle from scripts/download_kandinsky_imagesr.py
+    # (see docs/KANDINSKY-IMAGESR.md); bf16, ~7.5 GiB resident, ~11 GiB peak.
+    kandinskyimagesr:
+        # Local bundle directory (never a URL). Relative paths resolve against the
+        # server's working directory. Default: models/kandinsky-imagesr-2.0
+        model: "models/kandinsky-imagesr-2.0"
+        # Defaults when a request omits them.
+        upscale_factor: 2 # 1 (enhance at native size), 2 or 4
+        creativity: 4 # 0 (faithful) .. 8 (more generated detail)
+        # Requests whose longest *output* edge would exceed this are rejected (400).
+        max_output_edge: 8192
     ming_design:
         max_output_size: 1024
         steps: 12

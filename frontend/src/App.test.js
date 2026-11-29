@@ -7,6 +7,7 @@ vi.mock("./lib/api.js", () => ({
     getBackends: vi.fn(),
     createImage: vi.fn(),
     createVideo: vi.fn(),
+    createUpscale: vi.fn(),
     createSpeech: vi.fn(),
     createVoice: vi.fn(),
     getVoices: vi.fn(),
@@ -83,6 +84,21 @@ const capabilities = {
         negative_prompt: false,
         schedulers: [],
     },
+    kandinskyimagesr: {
+        media: "upscale",
+        cfg: false,
+        seed: false,
+        steps: false,
+        negative_prompt: false,
+        schedulers: [],
+        upscale: {
+            factors: [1, 2, 4],
+            creativity: [0, 8],
+            default_factor: 2,
+            default_creativity: 4,
+            max_output_edge: 8192,
+        },
+    },
 };
 
 const clip = new Blob(["clip"], { type: "video/mp4" });
@@ -130,6 +146,10 @@ beforeEach(() => {
         image_index: 0,
         step: 0,
         total_steps: 0,
+    });
+    api.createUpscale.mockResolvedValue({
+        created: 1700000001,
+        data: [{ b64_json: "UPSCALED" }],
     });
     api.createVideo.mockResolvedValue({
         created: 1700000000,
@@ -699,6 +719,142 @@ describe("App · speech generation", () => {
         await waitFor(() =>
             expect(screen.getByRole("alert").textContent).toContain("Unknown voice 'zzz'"),
         );
+        expect(playCue).toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+});
+
+
+describe("App · upscaling", () => {
+    beforeEach(() => {
+        api.getBackends.mockResolvedValue({
+            default: "qwenimage21",
+            backends: ["kandinskyimagesr", "qwenimage21"],
+            capabilities,
+        });
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: [{ binId: "src1" }],
+                settings: {
+                    model: "kandinskyimagesr",
+                    upscaleFactor: 4,
+                    upscaleCreativity: 6,
+                },
+            }),
+        );
+    });
+
+    const upscaleButton = () => screen.getByRole("button", { name: /^upscale$/i });
+
+    it("submits through the upscale API and stores the result with its source", async () => {
+        await openApp();
+
+        await fireEvent.click(upscaleButton());
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        expect(api.createImage).not.toHaveBeenCalled();
+        const [body] = api.createUpscale.mock.calls[0];
+        expect(body).toMatchObject({
+            model: "kandinskyimagesr",
+            image: "data:test/src1",
+            upscaleFactor: 4,
+            creativity: 6,
+        });
+        expect(typeof body.request_id).toBe("string");
+
+        const [record] = db.addGeneration.mock.calls[0];
+        expect(record).toEqual({
+            kind: "upscale",
+            prompt: "",
+            model: "kandinskyimagesr",
+            upscaleFactor: 4,
+            creativity: 6,
+            sourceImage: "data:test/src1",
+            created: 1700000001,
+            images: [{ b64_json: "UPSCALED" }],
+        });
+        expect(playCue).toHaveBeenCalledWith("success");
+    });
+
+    it("shows the upscaled image, with the hold-to-compare hint", async () => {
+        const utils = await openApp();
+
+        await fireEvent.click(upscaleButton());
+
+        await waitFor(() =>
+            expect(
+                utils.container.querySelector(".result-panel .shot img")?.getAttribute("src"),
+            ).toBe("data:image/png;base64,UPSCALED"),
+        );
+        expect(screen.getByText(/hold z to compare original/i)).toBeTruthy();
+        expect(screen.getByText(/×4 · creativity 6/)).toBeTruthy();
+    });
+
+    it("polls the shared image progress route and reports tiles", async () => {
+        const inFlight = deferred();
+        api.createUpscale.mockReturnValue(inFlight.promise);
+        api.getImageProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 3,
+            total_steps: 6,
+        });
+        const utils = await openApp();
+
+        await fireEvent.click(upscaleButton());
+
+        await waitFor(() => expect(api.getImageProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        expect(api.getImageProgress.mock.calls[0][0]).toBe(
+            api.createUpscale.mock.calls[0][0].request_id,
+        );
+        expect(api.getVideoProgress).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText(/3\/6 tiles/)).toBeTruthy(), {
+            timeout: 3000,
+        });
+        expect(
+            utils.container.querySelector(".result-panel .generating").textContent,
+        ).toMatch(/upscaling…/);
+        expect(screen.getByRole("progressbar").getAttribute("aria-label")).toBe(
+            "upscale progress",
+        );
+        inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        await waitFor(() => expect(upscaleButton()).toBeTruthy());
+    });
+
+    it("cancels through the image cancel route", async () => {
+        api.createUpscale.mockImplementation(
+            (_params, signal) =>
+                new Promise((_, reject) =>
+                    signal.addEventListener("abort", () =>
+                        reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+                    ),
+                ),
+        );
+        await openApp();
+        await fireEvent.click(upscaleButton());
+        await waitFor(() => expect(api.createUpscale).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(api.cancelImage).toHaveBeenCalled());
+        expect(api.cancelVideo).not.toHaveBeenCalled();
+        await waitFor(() => expect(upscaleButton()).toBeTruthy());
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+
+    it("shows the server's reason when it refuses", async () => {
+        api.createUpscale.mockRejectedValue(
+            new Error("x4 of a 3000x100 image is 12000px on its longest edge"),
+        );
+        await openApp();
+
+        await fireEvent.click(upscaleButton());
+
+        expect((await screen.findByRole("alert")).textContent).toMatch(/12000px/);
         expect(playCue).toHaveBeenCalledWith("error");
         expect(db.addGeneration).not.toHaveBeenCalled();
     });

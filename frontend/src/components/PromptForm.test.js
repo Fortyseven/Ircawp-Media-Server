@@ -46,6 +46,22 @@ const capabilities = {
         negative_prompt: false,
         schedulers: [],
     },
+    kandinskyimagesr: {
+        media: "upscale",
+        cfg: false,
+        cfg_experimental: false,
+        seed: false,
+        steps: false,
+        negative_prompt: false,
+        schedulers: [],
+        upscale: {
+            factors: [1, 2, 4],
+            creativity: [0, 8],
+            default_factor: 2,
+            default_creativity: 4,
+            max_output_edge: 8192,
+        },
+    },
     pockettts: {
         media: "audio",
         cfg: false,
@@ -667,5 +683,223 @@ describe("PromptForm · speech mode", () => {
         expect(field("aspect")).not.toBeNull();
         expect(field("template")).not.toBeNull();
         expect(field("speed")).toBeNull();
+    });
+});
+
+
+describe("PromptForm · upscale mode", () => {
+    // jsdom never decodes images, so stand in for the browser's probe.
+    function stubImageSize(width, height) {
+        vi.stubGlobal(
+            "Image",
+            class {
+                set src(value) {
+                    this._src = value;
+                    queueMicrotask(() => {
+                        this.naturalWidth = width;
+                        this.naturalHeight = height;
+                        this.onload?.();
+                    });
+                }
+                get src() {
+                    return this._src;
+                }
+            },
+        );
+    }
+
+    const withUpscaler = (props) =>
+        mount({
+            backends: ["kandinskyimagesr", "minimaxh3video", "qwenimage21"],
+            ...props,
+        });
+
+    function queueSource(binIds = ["src1"], settings = {}) {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: binIds.map((binId) => ({ binId })),
+                settings: { model: "kandinskyimagesr", ...settings },
+            }),
+        );
+    }
+
+    async function upscaleForm(props) {
+        const form = withUpscaler(props);
+        await pickModel(form.modelSelect, "kandinskyimagesr");
+        return form;
+    }
+
+    it("lists upscalers in their own group", () => {
+        const { modelSelect } = withUpscaler();
+        const group = modelSelect().querySelector('optgroup[label="upscale"]');
+        expect([...group.querySelectorAll("option")].map((o) => o.value)).toEqual([
+            "kandinskyimagesr",
+        ]);
+    });
+
+    it("replaces prompt, templates and sampling controls with scale and creativity", async () => {
+        await upscaleForm();
+
+        expect(screen.queryByPlaceholderText(/prompt here/i)).toBeNull();
+        expect(field("template")).toBeNull();
+        expect(field("aspect")).toBeNull();
+        expect(field("output")).toBeNull();
+        expect(field("images")).toBeNull();
+        expect(field("seed")).toBeNull();
+        expect(field("steps")).toBeNull();
+        expect(field("cfg")).toBeNull();
+        expect(screen.queryByText("rewrite prompt")).toBeNull();
+        expect(field("scale")).not.toBeNull();
+        expect(field("creativity")).not.toBeNull();
+    });
+
+    it("offers the advertised factors and starts on the server's defaults", async () => {
+        await upscaleForm();
+
+        const scale = field("scale");
+        expect([...scale.querySelectorAll("option")].map((o) => o.value)).toEqual([
+            "1",
+            "2",
+            "4",
+        ]);
+        expect(scale.value).toBe("2");
+        expect(field("creativity").value).toBe("4");
+    });
+
+    it("cannot submit without a source image", async () => {
+        await upscaleForm();
+
+        expect(screen.getByRole("button", { name: /^upscale$/i }).disabled).toBe(true);
+    });
+
+    it("submits the queued image with the chosen scale and creativity, and no prompt", async () => {
+        queueSource(["src1"]);
+        const { ongenerate } = await upscaleForm();
+
+        await fireEvent.change(field("scale"), { target: { value: "4" } });
+        await fireEvent.input(field("creativity"), { target: { value: "7" } });
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+
+        expect(ongenerate).toHaveBeenCalledTimes(1);
+        expect(ongenerate.mock.calls[0][0]).toEqual({
+            kind: "upscale",
+            model: "kandinskyimagesr",
+            image: "data:test/src1",
+            upscaleFactor: 4,
+            creativity: 7,
+        });
+    });
+
+    it("sends the defaults explicitly when nothing was touched, including creativity 0", async () => {
+        queueSource(["src1"]);
+        const { ongenerate } = await upscaleForm();
+
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+        expect(ongenerate.mock.calls[0][0]).toMatchObject({
+            upscaleFactor: 2,
+            creativity: 4,
+        });
+
+        await fireEvent.input(field("creativity"), { target: { value: "0" } });
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+        expect(ongenerate.mock.calls[1][0].creativity).toBe(0);
+    });
+
+    it("only upscales the first of several queued images, and says so", async () => {
+        queueSource(["a", "b"]);
+        const { ongenerate } = await upscaleForm();
+
+        expect(screen.getByText(/only the first image is upscaled/i)).toBeTruthy();
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+        expect(ongenerate.mock.calls[0][0].image).toBe("data:test/a");
+    });
+
+    it("shows what the output will be", async () => {
+        stubImageSize(512, 307);
+        queueSource(["src1"]);
+        await upscaleForm();
+
+        expect(await screen.findByText(/512×307 → 1024×614/)).toBeTruthy();
+        await fireEvent.change(field("scale"), { target: { value: "4" } });
+        expect(await screen.findByText(/512×307 → 2048×1228/)).toBeTruthy();
+    });
+
+    it("refuses an output over the server's limit before sending anything", async () => {
+        stubImageSize(3000, 100);
+        queueSource(["src1"]);
+        const { ongenerate } = await upscaleForm();
+
+        await fireEvent.change(field("scale"), { target: { value: "4" } });
+
+        const warning = await screen.findByRole("alert");
+        expect(warning.textContent).toMatch(/12000×400 is over the\s+8192px limit/);
+        const button = screen.getByRole("button", { name: /^upscale$/i });
+        expect(button.disabled).toBe(true);
+        await fireEvent.click(button);
+        expect(ongenerate).not.toHaveBeenCalled();
+
+        await fireEvent.change(field("scale"), { target: { value: "2" } });
+        await waitFor(() => expect(button.disabled).toBe(false));
+    });
+
+    it("uses the server's own cap, not a hardcoded one", async () => {
+        stubImageSize(1000, 100);
+        queueSource(["src1"]);
+        const tight = structuredClone(capabilities);
+        tight.kandinskyimagesr.upscale.max_output_edge = 1500;
+        await upscaleForm({ capabilities: tight });
+
+        expect(await screen.findByRole("alert")).toBeTruthy();
+    });
+
+    it("a new drop from the media bin replaces the source", async () => {
+        queueSource(["old"]);
+        const form = withUpscaler();
+        await pickModel(form.modelSelect, "kandinskyimagesr");
+
+        form.component.addBinIds(["new"]);
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+
+        expect(form.ongenerate.mock.calls[0][0].image).toBe("data:test/new");
+    });
+
+    it("remembers the choices in the draft", async () => {
+        queueSource(["src1"]);
+        await upscaleForm();
+
+        await fireEvent.change(field("scale"), { target: { value: "1" } });
+        await fireEvent.input(field("creativity"), { target: { value: "2" } });
+
+        await waitFor(() => {
+            const draft = JSON.parse(localStorage.getItem("ircawp-media-draft"));
+            expect(draft.settings).toMatchObject({
+                model: "kandinskyimagesr",
+                upscaleFactor: 1,
+                upscaleCreativity: 2,
+            });
+        });
+    });
+
+    it("ignores a remembered scale the backend no longer offers", async () => {
+        queueSource(["src1"], { upscaleFactor: 3, upscaleCreativity: 99 });
+        const { ongenerate } = withUpscaler();
+
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+
+        expect(ongenerate.mock.calls[0][0]).toMatchObject({
+            upscaleFactor: 2,
+            creativity: 4,
+        });
+    });
+
+    it("leaves image mode untouched after switching back", async () => {
+        const form = await upscaleForm();
+        await pickModel(form.modelSelect, "qwenimage21");
+
+        expect(field("aspect")).not.toBeNull();
+        expect(field("scale")).toBeNull();
+        expect(screen.getByPlaceholderText(/prompt here/i)).toBeTruthy();
     });
 });

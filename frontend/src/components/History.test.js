@@ -209,3 +209,47 @@ describe("History · audio entries", () => {
         expect(screen.queryByRole("menuitem", { name: /copy to media bin/i })).toBeNull();
     });
 });
+
+
+describe("History · upscale entries", () => {
+    const upscaleItem = {
+        id: 3,
+        kind: "upscale",
+        prompt: "",
+        model: "kandinskyimagesr",
+        upscaleFactor: 4,
+        creativity: 6,
+        sourceImage: "data:image/png;base64,SRC",
+        images: [{ b64_json: "OUT" }],
+    };
+
+    it("labels the frame with the model and scale and shows the upscaled image", () => {
+        const { container } = mount([upscaleItem]);
+
+        expect(screen.getByText("kandinskyimagesr · ×4")).toBeTruthy();
+        expect(container.querySelector("img").getAttribute("src")).toBe(
+            "data:image/png;base64,OUT",
+        );
+    });
+
+    it("describes the settings in the tooltip instead of an empty prompt", () => {
+        const { container } = mount([upscaleItem]);
+
+        const titled = [...container.querySelectorAll("[title]")].map((e) =>
+            e.getAttribute("title"),
+        );
+        expect(titled).toContain("Upscale ×4, creativity 6");
+    });
+
+    it("offers no use-prompt or use-seed, but still copies to the media bin", async () => {
+        const oncopytobin = vi.fn();
+        mount([upscaleItem], { oncopytobin });
+
+        await fireEvent.click(screen.getByRole("button", { name: /prompt options/i }));
+
+        expect(screen.queryByRole("menuitem", { name: /use prompt/i })).toBeNull();
+        expect(screen.queryByRole("menuitem", { name: /use seed/i })).toBeNull();
+        await fireEvent.click(screen.getByRole("menuitem", { name: /copy to media bin/i }));
+        expect(oncopytobin).toHaveBeenCalledWith(upscaleItem);
+    });
+});

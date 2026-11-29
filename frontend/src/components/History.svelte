@@ -24,7 +24,7 @@
     const openItem = $derived(items.find((i) => i.id === openMenuId) ?? null);
 
     function itemTooltip(item) {
-        const lines = [item.prompt];
+        const lines = item.kind === "upscale" ? [] : [item.prompt];
         if (item.negativePrompt) lines.push(`Negative: ${item.negativePrompt}`);
         if (item.trueCfgScale != null) lines.push(`CFG: ${item.trueCfgScale}`);
         if (item.seed != null) lines.push(`Seed: ${item.seed}`);
@@ -33,6 +33,9 @@
             if (item.voice) lines.push(`Voice: ${item.voice}`);
             if (item.speed != null && item.speed !== 1)
                 lines.push(`Speed: ${item.speed}×`);
+        }
+        if (item.kind === "upscale") {
+            lines.push(`Upscale ×${item.upscaleFactor}, creativity ${item.creativity}`);
         }
         if (item.kind === "video") {
             if (item.seconds) lines.push(`Length: ${item.seconds} s`);
@@ -55,6 +58,7 @@
         if (item.kind === "video") {
             return item.seconds ? `${item.model} · ${item.seconds} s` : item.model;
         }
+        if (item.kind === "upscale") return `${item.model} · ×${item.upscaleFactor}`;
         return item.model + (item.images.length > 1 ? ` ×${item.images.length}` : "");
     }
 
@@ -142,6 +146,7 @@
                 style:top="{menuPos.top}px"
                 style:left="{menuPos.left}px"
             >
+                {#if openItem.kind !== "upscale"}
                 <button
                     type="button"
                     role="menuitem"
@@ -153,6 +158,7 @@
                 >
                     use prompt
                 </button>
+                {/if}
                 {#if openItem.negativePrompt}
                     <button
                         type="button"
@@ -167,6 +173,7 @@
                         use negative prompt
                     </button>
                 {/if}
+                {#if openItem.kind !== "upscale"}
                 <button
                     type="button"
                     role="menuitem"
@@ -182,6 +189,7 @@
                 >
                     use seed
                 </button>
+                {/if}
                 {#if openItem.kind !== "video" && (openItem.kind !== "audio" || openItem.audio?.blob)}
                     <button
                         type="button"

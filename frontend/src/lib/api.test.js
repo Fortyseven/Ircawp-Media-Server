@@ -3,6 +3,7 @@ import {
     cancelAudio,
     cancelVideo,
     createSpeech,
+    createUpscale,
     createVideo,
     createVoice,
     getAudioProgress,
@@ -30,6 +31,55 @@ const lastCall = () => {
     const [url, options] = fetchMock.mock.calls.at(-1);
     return { url, options, body: options?.body && JSON.parse(options.body) };
 };
+
+describe("createUpscale", () => {
+    it("posts to /images/upscales with the API's field names", async () => {
+        fetchMock.mockResolvedValue(
+            jsonResponse({ created: 1, data: [{ b64_json: "AAAA" }] }),
+        );
+
+        const res = await createUpscale({
+            request_id: "r1",
+            model: "kandinskyimagesr",
+            image: "data:image/png;base64,AAA",
+            upscaleFactor: 4,
+            creativity: 6,
+        });
+
+        const { url, options, body } = lastCall();
+        expect(url).toBe("/images/upscales");
+        expect(options.method).toBe("POST");
+        expect(body).toEqual({
+            request_id: "r1",
+            model: "kandinskyimagesr",
+            image: { image_url: "data:image/png;base64,AAA" },
+            upscale_factor: 4,
+            creativity: 6,
+        });
+        expect(res.data[0].b64_json).toBe("AAAA");
+    });
+
+    it("sends creativity 0 (falsy but meaningful) and omits unset fields", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ created: 1, data: [] }));
+
+        await createUpscale({ image: "data:x", creativity: 0 });
+
+        expect(lastCall().body).toEqual({
+            image: { image_url: "data:x" },
+            creativity: 0,
+        });
+    });
+
+    it("surfaces the server's reason for a rejected request", async () => {
+        fetchMock.mockResolvedValue(
+            jsonResponse({ detail: "x4 of a 3000x100 image is 12000px" }, 400),
+        );
+
+        await expect(createUpscale({ image: "data:x" })).rejects.toThrow(
+            "x4 of a 3000x100 image is 12000px",
+        );
+    });
+});
 
 describe("createVideo", () => {
     it("posts to /videos/generations with the API's field names", async () => {

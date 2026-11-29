@@ -192,6 +192,35 @@ class ImageEditRequest(BaseModel):
     )
 
 
+class ImageUpscaleRequest(BaseModel):
+    """Request body for POST /images/upscales (upscaler backends; no prompt)."""
+
+    request_id: Optional[str] = Field(
+        None, description="Optional identifier used to cancel this request."
+    )
+    image: ImageRef = Field(..., description="Input image (base64 data URL).")
+    model: Optional[str] = Field(
+        None,
+        description="Upscaler backend. Optional when exactly one is configured.",
+    )
+    upscale_factor: Optional[Literal[1, 2, 4]] = Field(
+        None,
+        description="Output scale: 1 enhances at native resolution, 2 or 4 upscales. "
+        "Defaults to the backend's configured factor.",
+    )
+    creativity: Optional[int] = Field(
+        None,
+        ge=0,
+        le=8,
+        description="0 (faithful to the input) to 8 (more generated detail). "
+        "Defaults to the backend's configured level.",
+    )
+    user: Optional[str] = Field(None, description="End-user identifier (ignored).")
+    verbose: Optional[bool] = Field(
+        False, description="If true, log request details. Default: false."
+    )
+
+
 VIDEO_FPS = 24
 # 17k+5 frame grid: 362 frames (~15.1 s) is the longest clip the model supports.
 MAX_VIDEO_FRAMES = 362

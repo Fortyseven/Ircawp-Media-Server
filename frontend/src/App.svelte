@@ -10,6 +10,7 @@
         cancelVideo,
         createImage,
         createSpeech,
+        createUpscale,
         createVideo,
         createVoice,
         fetchVideoBlob,
@@ -48,7 +49,8 @@
     let progressTimer = null;
     let requestController = null;
     let activeRequestId = null;
-    // Which kind of generation is running ("image", "video" or "audio"): picks
+    // Which kind of generation is running ("image", "video", "audio" or
+    // "upscale"): picks
     // the progress/cancel routes and how progress is drawn.
     let activeKind = $state("image");
     let generationStartedAt = 0;
@@ -64,6 +66,8 @@
 
     const PROGRESS_ROUTES = {
         image: { get: getImageProgress, cancel: cancelImage },
+        // An upscale is an image-route job: same progress/cancel endpoints.
+        upscale: { get: getImageProgress, cancel: cancelImage },
         video: { get: getVideoProgress, cancel: cancelVideo },
         audio: { get: getAudioProgress, cancel: cancelAudio },
     };
@@ -93,6 +97,11 @@
                         ? Math.min(99, Math.round((p.step / p.total_steps) * 100))
                         : 0;
                 return;
+            }
+            if (kind === "upscale") {
+                // Steps are tiles; most sources are a single tile.
+                progressPhase =
+                    p.total_steps > 0 ? `${p.step}/${p.total_steps} tiles` : "";
             }
             const perImage = p.total_steps > 0 ? p.step / p.total_steps : 0;
             const percent = ((p.image_index + perImage) / p.n) * 100;
@@ -148,8 +157,15 @@
         generating = true;
         const isVideo = params.kind === "video";
         const isAudio = params.kind === "audio";
-        activeKind = isVideo ? "video" : isAudio ? "audio" : "image";
-        isRevising = !isVideo && !isAudio && params.rewritePrompt;
+        const isUpscale = params.kind === "upscale";
+        activeKind = isVideo
+            ? "video"
+            : isAudio
+              ? "audio"
+              : isUpscale
+                ? "upscale"
+                : "image";
+        isRevising = !isVideo && !isAudio && !isUpscale && params.rewritePrompt;
         const requestId = crypto.randomUUID();
         activeRequestId = requestId;
         requestController = new AbortController();
@@ -201,6 +217,31 @@
                     created: Math.floor(Date.now() / 1000),
                     images: [],
                     audio: { blob: speech.blob, mime: speech.mime },
+                };
+                await addGeneration(record);
+                results = record;
+                playCue("success");
+                await refreshHistory();
+                return;
+            }
+
+            if (isUpscale) {
+                startProgressPolling(requestId, "upscale");
+                const res = await createUpscale(
+                    { ...params, request_id: requestId },
+                    requestController.signal,
+                );
+                stopProgressPolling();
+                const record = {
+                    kind: "upscale",
+                    // No prompt; empty keeps history/search code uniform.
+                    prompt: "",
+                    model: params.model || defaultBackend,
+                    upscaleFactor: params.upscaleFactor,
+                    creativity: params.creativity,
+                    sourceImage: params.image,
+                    created: res.created,
+                    images: res.data,
                 };
                 await addGeneration(record);
                 results = record;
@@ -431,7 +472,9 @@
                                 ? "revising…"
                                 : activeKind === "audio"
                                   ? "speaking…"
-                                  : "developing…"}
+                                  : activeKind === "upscale"
+                                    ? "upscaling…"
+                                    : "developing…"}
                         </p>
                         {#if !isRevising}
                             <div
@@ -442,7 +485,9 @@
                                     ? "video generation progress"
                                     : activeKind === "audio"
                                       ? "speech generation progress"
-                                      : "generation progress"}
+                                      : activeKind === "upscale"
+                                        ? "upscale progress"
+                                        : "generation progress"}
                                 aria-valuenow={progressIndeterminate
                                     ? undefined
                                     : progressPercent}
@@ -464,7 +509,8 @@
                                 {:else}
                                     {progressPercent}%{progressPhase
                                         ? ` · ${progressPhase}`
-                                        : ""}{activeKind === "video"
+                                        : ""}{activeKind === "video" ||
+                                    activeKind === "upscale"
                                         ? ` · ${formatElapsed(elapsedSeconds)}`
                                         : ""}
                                 {/if}

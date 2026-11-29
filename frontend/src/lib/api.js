@@ -141,6 +141,26 @@ export async function fetchVideoBlob(url, signal) {
     return res.blob();
 }
 
+// ── Upscale ─────────────────────────────────────────────────────
+// One image in, one image out, no prompt. The response is the same
+// ImagesResponse as the image routes, and progress (per tile) and cancellation
+// go through the shared /images/* routes, keyed by `request_id`.
+
+export async function createUpscale(params, signal) {
+    const { request_id, model, image, upscaleFactor, creativity } = params;
+    return postJSON(
+        "/images/upscales",
+        clean({
+            request_id,
+            model,
+            image: { image_url: image },
+            upscale_factor: upscaleFactor,
+            creativity,
+        }),
+        signal,
+    );
+}
+
 // ── Audio (text-to-speech) ──────────────────────────────────────
 // Mirrors OpenAI's createSpeech: the response body is the audio itself, not
 // JSON, so it is read as a Blob. Progress/cancel are keyed by `request_id`

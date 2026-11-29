@@ -80,12 +80,29 @@ describe("splitBackends", () => {
         flux3klein: {},
         minimaxh3video: { media: "video" },
         pockettts: { media: "audio" },
+        kandinskyimagesr: { media: "upscale" },
     };
 
     it("sorts audio backends into their own group", () => {
         expect(
             splitBackends(["pockettts", "qwenimage21"], capabilities),
-        ).toEqual({ image: ["qwenimage21"], video: [], audio: ["pockettts"] });
+        ).toEqual({
+            image: ["qwenimage21"],
+            video: [],
+            audio: ["pockettts"],
+            upscale: [],
+        });
+    });
+
+    it("sorts upscalers into their own group", () => {
+        expect(
+            splitBackends(["kandinskyimagesr", "qwenimage21"], capabilities),
+        ).toEqual({
+            image: ["qwenimage21"],
+            video: [],
+            audio: [],
+            upscale: ["kandinskyimagesr"],
+        });
     });
 
     it("separates video backends from image backends, keeping order", () => {
@@ -97,6 +114,7 @@ describe("splitBackends", () => {
             image: ["qwenimage21", "flux3klein"],
             video: ["minimaxh3video"],
             audio: [],
+            upscale: [],
         });
     });
 
@@ -105,6 +123,13 @@ describe("splitBackends", () => {
             image: ["mystery"],
             video: [],
             audio: [],
+            upscale: [],
         });
+    });
+
+    it("does not let an inherited property name hijack a group", () => {
+        expect(
+            splitBackends(["odd"], { odd: { media: "constructor" } }).image,
+        ).toEqual(["odd"]);
     });
 });

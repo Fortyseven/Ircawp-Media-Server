@@ -223,3 +223,64 @@ describe("ResultGrid · audio", () => {
         );
     });
 });
+
+
+describe("ResultGrid · upscale", () => {
+    const upscaleResult = (overrides = {}) => ({
+        kind: "upscale",
+        model: "kandinskyimagesr",
+        prompt: "",
+        upscaleFactor: 2,
+        creativity: 4,
+        sourceImage: "data:image/png;base64,SRC",
+        created: 1700000000,
+        images: [{ b64_json: "OUT" }],
+        ...overrides,
+    });
+
+    it("shows the image, the scale and creativity, and no empty prompt quotes", () => {
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,OUT",
+        );
+        expect(screen.getByText("×2 · creativity 4")).toBeTruthy();
+        expect(container.querySelector(".prompt-line")).toBeNull();
+    });
+
+    it("reads the source size up front and shows before and after", async () => {
+        vi.stubGlobal(
+            "Image",
+            class {
+                set src(value) {
+                    queueMicrotask(() => {
+                        this.naturalWidth = 512;
+                        this.naturalHeight = 307;
+                        this.onload?.();
+                    });
+                }
+            },
+        );
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+        const img = container.querySelector(".shot img");
+        Object.defineProperty(img, "naturalWidth", { value: 1024 });
+        Object.defineProperty(img, "naturalHeight", { value: 614 });
+        await fireEvent.load(img);
+
+        expect(await screen.findByText("512×307 → 1024×614")).toBeTruthy();
+        vi.unstubAllGlobals();
+    });
+
+    it("compares against the original while z is held", async () => {
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+
+        await fireEvent.keyDown(window, { key: "z" });
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,SRC",
+        );
+        await fireEvent.keyUp(window, { key: "z" });
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,OUT",
+        );
+    });
+});

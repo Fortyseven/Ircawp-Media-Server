@@ -3,6 +3,7 @@
     import EditingImages from "./EditingImages.svelte";
     import {
         getEntries,
+        getEntry,
         has,
         isAudioEntry,
         isReady,
@@ -36,6 +37,13 @@
         lengthSummary,
         splitBackends,
     } from "../lib/video-options.js";
+    import {
+        creativityHint,
+        exceedsLimit,
+        factorLabel,
+        outputDimensions,
+        upscaleSettings,
+    } from "../lib/upscale-options.js";
     import {
         DEFAULT_SPEECH_FORMAT,
         DEFAULT_SPEED,
@@ -113,6 +121,12 @@
     let videoSeconds = $state(
         initialDraftSettings.videoSeconds ?? DEFAULT_VIDEO_SECONDS,
     );
+    // Upscale-mode settings (an upscaler is selected). Empty means "the
+    // server's configured default"; see `effectiveFactor` / `effectiveLevel`.
+    let upscaleFactor = $state(initialDraftSettings.upscaleFactor ?? "");
+    let upscaleCreativity = $state(initialDraftSettings.upscaleCreativity ?? "");
+    // Pixel size of the queued source, probed from its data URL.
+    let sourceSize = $state(null);
     let aspectRatio = $state(
         initialDraftSettings.aspectRatio ?? DEFAULT_ASPECT_RATIO,
     );
@@ -151,7 +165,39 @@
     const isVideo = $derived(activeCaps.media === "video");
     // Speech has no images, size or templates: the prompt is the text to speak.
     const isAudio = $derived(activeCaps.media === "audio");
+    // An upscaler takes exactly one image and no prompt, size or sampling knobs.
+    const isUpscale = $derived(activeCaps.media === "upscale");
     const backendGroups = $derived(splitBackends(backends, capabilities));
+    const upscale = $derived(upscaleSettings(activeCaps));
+    const effectiveFactor = $derived(
+        upscale.factors.includes(Number(upscaleFactor))
+            ? Number(upscaleFactor)
+            : upscale.defaultFactor,
+    );
+    const creativityPicked = $derived(
+        upscaleCreativity !== "" &&
+            Number.isInteger(Number(upscaleCreativity)) &&
+            Number(upscaleCreativity) >= upscale.creativityMin &&
+            Number(upscaleCreativity) <= upscale.creativityMax,
+    );
+    const effectiveLevel = $derived(
+        creativityPicked ? Number(upscaleCreativity) : upscale.defaultCreativity,
+    );
+    const upscaleSource = $derived(images[0] ?? null);
+    const upscaleTooLarge = $derived(
+        !!sourceSize &&
+            exceedsLimit(
+                sourceSize.width,
+                sourceSize.height,
+                effectiveFactor,
+                upscale.maxOutputEdge,
+            ),
+    );
+    const upscaleOutput = $derived(
+        sourceSize
+            ? outputDimensions(sourceSize.width, sourceSize.height, effectiveFactor)
+            : null,
+    );
     const MAX_KEYFRAMES = 2;
     const keyframes = $derived(images.slice(0, MAX_KEYFRAMES));
     const secondsValid = $derived(
@@ -224,10 +270,34 @@
     const canSubmit = $derived(
         !generating &&
             !prompting &&
-            finalPrompt.trim() !== "" &&
-            (!isVideo || (secondsValid && outputValid)) &&
-            (!isAudio || (textValid && speedValid)),
+            (isUpscale
+                ? upscaleSource !== null && !upscaleTooLarge
+                : finalPrompt.trim() !== "" &&
+                  (!isVideo || (secondsValid && outputValid)) &&
+                  (!isAudio || (textValid && speedValid))),
     );
+
+    // Read the queued source's pixel size so the form can show the output size
+    // and warn about the server's cap before a request is sent.
+    $effect(() => {
+        const entry = isUpscale && upscaleSource ? getEntry(upscaleSource.binId) : null;
+        sourceSize = null;
+        if (!entry?.dataUrl) return;
+        let stale = false;
+        const probe = new Image();
+        probe.onload = () => {
+            if (!stale) {
+                sourceSize = {
+                    width: probe.naturalWidth,
+                    height: probe.naturalHeight,
+                };
+            }
+        };
+        probe.src = entry.dataUrl;
+        return () => {
+            stale = true;
+        };
+    });
 
     $effect(() => {
         const hasImages = images.length > 0;
@@ -255,6 +325,8 @@
                 videoSize,
                 videoOutputSize,
                 videoSeconds,
+                upscaleFactor,
+                upscaleCreativity,
                 aspectRatio,
                 outputSize,
                 trueCfgScale,
@@ -444,6 +516,17 @@
             });
             return;
         }
+        if (isUpscale) {
+            if (!upscaleSource) return;
+            ongenerate({
+                kind: "upscale",
+                model: model || undefined,
+                image: resolve([upscaleSource.binId])[0],
+                upscaleFactor: effectiveFactor,
+                creativity: effectiveLevel,
+            });
+            return;
+        }
         if (isVideo) {
             // Only what the video API takes: no n, aspect, rewrite or resize
             // options. Match source sends the longest edge instead of a size.
@@ -506,7 +589,12 @@
     }
 
     export function addBinIds(ids) {
-        images = [...images, ...ids.map((binId) => ({ binId }))];
+        // An upscaler works on one image: a new drop replaces the old one.
+        images = isUpscale
+            ? ids.length
+                ? [{ binId: ids[ids.length - 1] }]
+                : images
+            : [...images, ...ids.map((binId) => ({ binId }))];
     }
 
     function handleShortcut(event) {
@@ -535,7 +623,7 @@
         submit();
     }}
 >
-    {#if !isAudio}
+    {#if !isAudio && !isUpscale}
     <div class="template-pick">
         <label class="field">
             <span class="label mono">template</span>
@@ -572,6 +660,7 @@
     </div>
     {/if}
 
+    {#if !isUpscale}
     <label class="field">
         <span class="label mono">{isAudio ? "text" : "prompt"}</span>
         <textarea
@@ -611,6 +700,7 @@
             </p>
         {/if}
     </label>
+    {/if}
 
     {#if negativeActive}
         <label class="field">
@@ -629,12 +719,16 @@
         disabled={!canSubmit}
     >
         {generating
-            ? "developing…"
+            ? isUpscale
+                ? "upscaling…"
+                : "developing…"
             : prompting
               ? "Describing..."
               : isAudio
                 ? "speak"
-                : isVideo
+                : isUpscale
+                  ? "upscale"
+                  : isVideo
                   ? keyframes.length
                       ? "animate"
                       : "generate video"
@@ -714,11 +808,20 @@
         <EditingImages
             bind:images
             onbinids={addBinIds}
-            labels={isVideo ? ["first frame", "last frame"] : []}
+            labels={isVideo
+                ? ["first frame", "last frame"]
+                : isUpscale
+                  ? ["source"]
+                  : []}
             dropHint={isVideo
                 ? "drop up to two keyframes here from the media bin (first, last)"
-                : undefined}
+                : isUpscale
+                  ? "drop the image to upscale here from the media bin"
+                  : undefined}
         />
+        {#if isUpscale && images.length > 1}
+            <p class="hint mono">only the first image is upscaled</p>
+        {/if}
         {#if isVideo && images.length > MAX_KEYFRAMES}
             <p class="hint mono">
                 only the first two images are used (first and last frame)
@@ -726,7 +829,7 @@
         {/if}
     {/if}
 
-    {#if !isAudio}
+    {#if !isAudio && !isUpscale}
     <div class="rewrite-row">
         {#if !isVideo}
             <label class="rewrite-toggle">
@@ -779,7 +882,7 @@
                     disabled={generating}
                 >
                     <option value="">default ({defaultBackend || "…"})</option>
-                    {#if backendGroups.video.length || backendGroups.audio.length}
+                    {#if backendGroups.video.length || backendGroups.audio.length || backendGroups.upscale.length}
                         <optgroup label="image">
                             {#each backendGroups.image as b}
                                 <option value={b}>{b}</option>
@@ -795,6 +898,13 @@
                         {#if backendGroups.audio.length}
                             <optgroup label="speech">
                                 {#each backendGroups.audio as b}
+                                    <option value={b}>{b}</option>
+                                {/each}
+                            </optgroup>
+                        {/if}
+                        {#if backendGroups.upscale.length}
+                            <optgroup label="upscale">
+                                {#each backendGroups.upscale as b}
                                     <option value={b}>{b}</option>
                                 {/each}
                             </optgroup>
@@ -820,7 +930,7 @@
             {/if}
         </div>
 
-        {#if !isVideo && !isAudio}
+        {#if !isVideo && !isAudio && !isUpscale}
             <label class="field">
                 <span class="label mono">images</span>
                 <select
@@ -867,6 +977,62 @@
                         <option value={option.value}>{option.label}</option>
                     {/each}
                 </select>
+            </label>
+        {:else if isUpscale}
+            <label class="field">
+                <span class="label mono">scale</span>
+                <select
+                    value={effectiveFactor}
+                    onchange={(e) =>
+                        (upscaleFactor = Number(e.currentTarget.value))}
+                    disabled={generating}
+                    aria-label="Scale"
+                >
+                    {#each upscale.factors as factor}
+                        <option value={factor}>{factorLabel(factor)}</option>
+                    {/each}
+                </select>
+                <span
+                    class="hint mono"
+                    class:error-note={upscaleTooLarge}
+                    role={upscaleTooLarge ? "alert" : undefined}
+                >
+                    {#if upscaleTooLarge}
+                        {upscaleOutput.width}×{upscaleOutput.height} is over the
+                        {upscale.maxOutputEdge}px limit
+                    {:else if upscaleOutput}
+                        {sourceSize.width}×{sourceSize.height} → {upscaleOutput.width}×{upscaleOutput.height}
+                    {:else}
+                        longest edge up to {upscale.maxOutputEdge}px
+                    {/if}
+                </span>
+            </label>
+
+            <label class="field grow">
+                <span class="label mono">creativity</span>
+                <input
+                    type="range"
+                    min={upscale.creativityMin}
+                    max={upscale.creativityMax}
+                    step="1"
+                    value={effectiveLevel}
+                    oninput={(e) =>
+                        (upscaleCreativity = Number(e.currentTarget.value))}
+                    disabled={generating}
+                    aria-label="Creativity"
+                    aria-valuetext="{effectiveLevel}, {creativityHint(
+                        effectiveLevel,
+                        upscale.creativityMin,
+                        upscale.creativityMax,
+                    )}"
+                />
+                <span class="hint mono">
+                    {effectiveLevel} · {creativityHint(
+                        effectiveLevel,
+                        upscale.creativityMin,
+                        upscale.creativityMax,
+                    )}
+                </span>
             </label>
         {:else if isVideo}
             <label class="field">
@@ -1021,6 +1187,12 @@
             stops it between sentences · a cloned voice is encoded on first
             use
         </p>
+    {:else if isUpscale}
+        <p class="hint mono">
+            works in 1024px tiles, so big ×4 jobs take a minute or more · esc
+            stops it between tiles · output is a PNG without transparency · the
+            model keeps ~11 GB of GPU memory until you unload it
+        </p>
     {:else if isVideo}
         <p class="hint mono">
             video takes minutes · esc stops it at the next step · the model
@@ -1102,6 +1274,16 @@
         textarea:disabled,
         select:disabled,
         input[type="number"]:disabled {
+            opacity: 0.5;
+        }
+
+        input[type="range"] {
+            accent-color: var(--amber);
+            margin: 0.55rem 0;
+            width: 100%;
+        }
+
+        input[type="range"]:disabled {
             opacity: 0.5;
         }
         /* --------------------------- */

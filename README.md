@@ -56,6 +56,24 @@ Both endpoints return the same `ImagesResponse`:
 | `data[].b64_json`       | string | Base64-encoded image data                              |
 | `data[].revised_prompt` | string | Revised prompt used (optional, backend-dependent)      |
 
+### `POST /images/upscales`
+
+Upscales or enhances **one** image; there is no prompt. Returns the same `ImagesResponse` as the other image
+routes, always as an RGB PNG (alpha is dropped). The request is held open for the whole job.
+
+| Field            | Type     | Description                                                                                       |
+| ---------------- | -------- | ------------------------------------------------------------------------------------------------- |
+| `image`          | ImageRef | Input image as a base64 data URL (required)                                                       |
+| `model`          | string   | Upscaler backend, e.g. `kandinskyimagesr` (optional when exactly one is configured)               |
+| `upscale_factor` | int      | `1` (enhance at native size), `2` or `4`; defaults to the backend's configured factor (2)         |
+| `creativity`     | int      | `0` (faithful) to `8` (more generated detail); defaults to the backend's configured level (4)     |
+| `request_id`     | string   | Poll `GET /images/progress/{id}` (progress is per tile) and cancel via `POST /images/cancellations/{id}` |
+
+A request whose longest output edge would exceed the backend's `max_output_edge` (default 8192) is rejected with
+400 before the model loads. Upscalers are not listed by `GET /backends` unless asked (`?media=upscale` or
+`?media=all`), advertise `upscale.factors` and `upscale.creativity` in their capabilities, and are rejected by
+the other `/images/*` routes. There is no web UI for this yet.
+
 ### `POST /videos/generations`
 
 | Field        | Type              | Description                                                                              |
@@ -133,6 +151,8 @@ Available backends (set via `model` field or `config.yml`):
 
 - `minimaxh3video` — **video** (served by `/videos/generations`): MiniMax-H3 text/keyframe-to-video with stereo audio, local Q4_K GGUF run through a stable-diffusion.cpp `sd-server` child process; needs ~16 GB of VRAM resident (about 19 GB in use at peak); community license restricts territory and hosted use (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md))
 - `minimaxh3flashvideo` — **video**: the few-step HyperFlow H3 Flash variant of the above (13.7B distilled FL2VA GGUF, 4/6/8-step preset chosen in config, default 6); ~1:33 vs ~1:54 for a 5 s 960x544 clip on an RTX 4090, ~17 GiB peak VRAM; same MiniMax H3 community license (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md#hyperflow-h3-flash-variant-minimaxh3flashvideo))
+
+- `kandinskyimagesr` — **upscaler** (served by `/images/upscales`): Kandinsky-ImageSR-2.0, one-step tiled super-resolution (x1 enhance, x2, x4, creativity 0-8), bf16 from a local bundle (~7.5 GiB resident, ~11 GiB peak on an RTX 4090); MIT-licensed model with an Apache-2.0 VAE; needs `scripts/download_kandinsky_imagesr.py` (see [docs/KANDINSKY-IMAGESR.md](docs/KANDINSKY-IMAGESR.md))
 
 - `pockettts` — **audio** (served by `/audio/speech`): Kyutai Pocket TTS, 100M parameters, CPU-only (never competes for VRAM, never evicts or is evicted by a GPU model), ~3x realtime, 24 kHz mono; eight built-in English voices plus optional cloned voices from `voices:` in config. Voice licences vary per voice (see the [voice catalogue](https://huggingface.co/kyutai/tts-voices))
 

@@ -11,6 +11,7 @@
 
     const isVideo = $derived(result?.kind === "video");
     const isAudio = $derived(result?.kind === "audio");
+    const isUpscale = $derived(result?.kind === "upscale");
     // Generated speech lives in history as a Blob, like video.
     let audioUrl = $state(null);
     let audioEl = $state(null);
@@ -30,6 +31,26 @@
         outputDimensions = {};
         videoInfo = null;
         audioDuration = null;
+    });
+
+    // An upscale's before/after sizes are the point of the result, so read the
+    // source's size up front instead of waiting for the compare key.
+    $effect(() => {
+        if (result?.kind !== "upscale" || !result.sourceImage) return;
+        let stale = false;
+        const probe = new Image();
+        probe.onload = () => {
+            if (!stale) {
+                sourceDimensions = {
+                    width: probe.naturalWidth,
+                    height: probe.naturalHeight,
+                };
+            }
+        };
+        probe.src = result.sourceImage;
+        return () => {
+            stale = true;
+        };
     });
 
     $effect(() => {
@@ -139,6 +160,20 @@
             <span>{result.aspectRatio} · {result.outputSize}px</span>
         {:else if result.size}
             <span>{result.size}</span>
+        {/if}
+        {#if isUpscale}
+            <span>×{result.upscaleFactor} · creativity {result.creativity}</span>
+            {#if sourceDimensions && outputDimensions[0]}
+                <span
+                    >{sourceDimensions.width}×{sourceDimensions.height} → {outputDimensions[0]
+                        .width}×{outputDimensions[0].height}</span
+                >
+            {:else if outputDimensions[0]}
+                <span
+                    >{outputDimensions[0].width}×{outputDimensions[0]
+                        .height}</span
+                >
+            {/if}
         {/if}
         {#if isAudio}
             {#if result.voice}<span>{result.voice}</span>{/if}
@@ -298,5 +333,7 @@
         <p class="comparison-hint mono">hold z to compare original</p>
     {/if}
 
-    <p class="prompt-line">“{result.prompt}”</p>
+    {#if !isUpscale}
+        <p class="prompt-line">“{result.prompt}”</p>
+    {/if}
 {/if}
