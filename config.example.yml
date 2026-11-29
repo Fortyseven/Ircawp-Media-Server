@@ -141,6 +141,22 @@ backends:
         # 6 (default) or 8 (slowest; about the original's runtime). Set here,
         # not per request; any other value fails at startup.
         steps: 6
+    # Kyutai Pocket TTS (text-to-speech, 100M params). Runs on the CPU, so it
+    # shares the machine with any image/video model: it never unloads one and is
+    # never unloaded by one. Served by POST /audio/speech (OpenAI-compatible) and
+    # listed only for `GET /backends?media=audio`. Needs ffmpeg for every
+    # response_format except wav/pcm at speed 1.
+    pockettts:
+        # Voice used when a request names none. Built-ins: alba, azelma, cosette,
+        # eponine, fantine, javert, jean, marius.
+        voice: "alba"
+        # Optional cloned voices: name -> wav (or exported .safetensors) path.
+        # Requests pick them by name only; they cannot pass a path.
+        # voices:
+        #     me: "~/voice-prompts/me.wav"
+        # Sampling knobs (model defaults shown).
+        # temperature: 0.7
+        # lsd_decode_steps: 1
     ming_design:
         max_output_size: 1024
         steps: 12

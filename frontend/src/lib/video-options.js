@@ -49,14 +49,14 @@ export function lengthSummary(seconds) {
     return `${frames} frames · ${(frames / FPS).toFixed(2)} s`;
 }
 
-// Anything the server does not mark as video is an image backend.
+// Anything the server does not mark as video or audio is an image backend.
 export function splitBackends(backends, capabilities) {
-    const image = [];
-    const video = [];
+    const groups = { image: [], video: [], audio: [] };
     for (const backend of backends) {
-        (capabilities[backend]?.media === "video" ? video : image).push(
+        const media = capabilities[backend]?.media;
+        groups[media === "video" || media === "audio" ? media : "image"].push(
             backend,
         );
     }
-    return { image, video };
+    return groups;
 }

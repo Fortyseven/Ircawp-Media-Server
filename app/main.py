@@ -5,6 +5,8 @@ OpenAI-compatible API:
   POST /images/generations  — text-to-image
   POST /images/edits        — image editing
   POST /videos/generations  — text/keyframe-to-video (MP4, served from /videos/files/)
+  POST /audio/speech        — text-to-speech (raw audio bytes; also at /v1/audio/speech)
+  GET  /audio/voices        — voices an audio backend offers
   POST /prompt/rewrite      — LLM proxy (prompt rewrite / describe images)
 
 LLM inference (prompt rewriting, describe-from-images) is proxied through
@@ -31,7 +33,7 @@ from typing import Literal, Optional
 import yaml
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image as PILImage
 from rich.console import Console
@@ -39,6 +41,7 @@ from rich.console import Console
 # Must be set before torch initializes CUDA; large VAE decodes fragment the allocator.
 os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 
+from app.backends.audio.encoding import encode_speech, media_type
 from app.backends.MediaBackend import GenerationCancelled
 from app.backends.schedulers import scheduler_names
 from app.models import (
@@ -47,6 +50,8 @@ from app.models import (
     ImageGenerationRequest,
     ImagesResponse,
     PromptRewriteRequest,
+    SpeechRequest,
+    VoiceCreateRequest,
     Video,
     VideoGenerationRequest,
     VideosResponse,
@@ -227,11 +232,15 @@ def _release_backend(backend_id: str) -> None:
         _backend_in_use.pop(backend_id, None)
 
 
-def _unload_backends(exclude: str | None = None) -> list[str]:
-    """Dispose every cached backend except `exclude`; returns the ids unloaded."""
+def _unload_backends(exclude: str | None = None, keep_cpu: bool = False) -> list[str]:
+    """Dispose every cached backend except `exclude`; returns the ids unloaded.
+
+    `keep_cpu` also spares CPU-only backends: they hold no VRAM, so loading a
+    GPU model has no reason to evict them.
+    """
     unloaded = []
     for backend_id in list(_backend_cache):
-        if backend_id == exclude:
+        if backend_id == exclude or (keep_cpu and _is_cpu_backend(backend_id)):
             continue
         backend = _backend_cache.pop(backend_id)
         try:
@@ -247,28 +256,33 @@ def get_backend(backend_id: str):
 
     In single-model mode, any other loaded backend is unloaded first. If one
     of those is mid-generation, the load is rejected with 409 rather than
-    pulling the model out from under it.
+    pulling the model out from under it. CPU-only backends (text-to-speech) sit
+    outside that rule: they neither evict nor get evicted, since they use no VRAM.
     """
     if backend_id in _backend_cache:
         return _backend_cache[backend_id]
 
-    if SINGLE_MODEL and _backend_cache:
-        busy = [b for b in _backend_cache if b != backend_id and _backend_in_use.get(b)]
+    if SINGLE_MODEL and not _is_cpu_backend(backend_id) and _backend_cache:
+        busy = [
+            b
+            for b in _backend_cache
+            if b != backend_id and not _is_cpu_backend(b) and _backend_in_use.get(b)
+        ]
         if busy:
             raise HTTPException(
                 status_code=409,
                 detail=f"backend '{busy[0]}' is busy generating — "
                 f"cannot switch to '{backend_id}' until it finishes",
             )
-        unloaded = _unload_backends(exclude=backend_id)
+        unloaded = _unload_backends(exclude=backend_id, keep_cpu=True)
         if unloaded:
             console.log(f"[yellow]Unloaded {', '.join(unloaded)} before loading '{backend_id}'")
 
     import importlib
 
-    # Backends live in a subpackage per output kind: app/backends/image/<id>.py
-    # or app/backends/video/<id>.py (module name always equals the backend id).
-    media = "video" if _is_video_backend(backend_id) else "image"
+    # Backends live in a subpackage per output kind: app/backends/image/<id>.py,
+    # video/<id>.py or audio/<id>.py (module name always equals the backend id).
+    media = _backend_media(backend_id)
     try:
         module = importlib.import_module(f"app.backends.{media}.{backend_id}")
     except ModuleNotFoundError as e:
@@ -364,28 +378,50 @@ BACKEND_CAPABILITIES = {
     "minimaxh3video": {"seed": True, "media": "video"},
     # Fixed 4/6/8-step grid chosen in config; no per-request steps.
     "minimaxh3flashvideo": {"seed": True, "steps": False, "media": "video"},
+    # Text-to-speech (served by /audio/speech). `cpu` marks a backend that uses
+    # no VRAM: it is never evicted by, and never evicts, a GPU model.
+    "pockettts": {"seed": True, "steps": False, "media": "audio", "cpu": True},
+}
+
+# Where each non-image media kind is generated.
+MEDIA_ROUTES = {
+    "video": "/videos/generations",
+    "audio": "/audio/speech",
 }
 
 
+def _backend_media(backend_id: str) -> str:
+    return BACKEND_CAPABILITIES.get(backend_id, {}).get("media", "image")
+
+
 def _is_video_backend(backend_id: str) -> bool:
-    return BACKEND_CAPABILITIES.get(backend_id, {}).get("media") == "video"
+    return _backend_media(backend_id) == "video"
 
 
-def _reject_video_backend(backend_id: str) -> None:
-    """Image routes would hand a video file to clients expecting PNG bytes."""
-    if _is_video_backend(backend_id):
+def _is_audio_backend(backend_id: str) -> bool:
+    return _backend_media(backend_id) == "audio"
+
+
+def _is_cpu_backend(backend_id: str) -> bool:
+    return bool(BACKEND_CAPABILITIES.get(backend_id, {}).get("cpu"))
+
+
+def _reject_non_image_backend(backend_id: str) -> None:
+    """Image routes would hand a video or audio file to clients expecting PNG bytes."""
+    media = _backend_media(backend_id)
+    if media != "image":
         raise HTTPException(
             status_code=400,
-            detail=f"'{backend_id}' is a video backend — use POST /videos/generations",
+            detail=f"'{backend_id}' is a {media} backend — use POST {MEDIA_ROUTES[media]}",
         )
 
 
-def _default_video_backend() -> str:
-    """The configured video backend, when exactly one exists."""
+def _default_backend_for(media: str) -> str:
+    """The configured backend of this media kind, when exactly one exists."""
     candidates = [
         backend_id
         for backend_id in (CONFIG.get("backends") or {})
-        if _is_video_backend(backend_id)
+        if _backend_media(backend_id) == media
     ]
     if len(candidates) != 1:
         raise HTTPException(
@@ -394,7 +430,7 @@ def _default_video_backend() -> str:
             + (
                 f"choose one of {sorted(candidates)}"
                 if candidates
-                else "no video backend is configured"
+                else f"no {media} backend is configured"
             ),
         )
     return candidates[0]
@@ -568,6 +604,15 @@ def _write_input_image(
         image.save(temp_path, format=image.format)
 
 
+def _decode_audio_url(audio_url: str) -> bytes:
+    """Bytes of a base64 data URL (raw base64 also accepted); never fetches URLs."""
+    if audio_url.startswith("data:"):
+        audio_url = audio_url.split(",", 1)[1]
+    elif audio_url.startswith(("http://", "https://")):
+        raise ValueError("external URLs are not supported")
+    return base64.b64decode(audio_url, validate=True)
+
+
 def _decode_image_url(image_url: str) -> bytes:
     """Decode a data URL or return raw bytes for a base64 string."""
     if image_url.startswith("data:"):
@@ -629,9 +674,10 @@ async def health():
 
 
 @app.get("/backends")
-async def backends(media: Literal["image", "video", "all"] = "image"):
+async def backends(media: Literal["image", "video", "audio", "all"] = "image"):
     """Configured backends. Image backends by default, so existing clients never
-    see a model they cannot drive; `?media=video` or `?media=all` widens it."""
+    see a model they cannot drive; `?media=video`, `?media=audio` or `?media=all`
+    widens it."""
     configured = sorted(
         backend_id
         for backend_id in (CONFIG.get("backends") or {})
@@ -770,6 +816,7 @@ async def prompt_rewrite(req: PromptRewriteRequest):
     return {"prompt": text}
 
 
+@app.post("/audio/cancellations/{request_id}", status_code=202)
 @app.post("/videos/cancellations/{request_id}", status_code=202)
 @app.post("/images/cancellations/{request_id}", status_code=202)
 async def cancel_image_request(request_id: str):
@@ -780,6 +827,7 @@ async def cancel_image_request(request_id: str):
     return {"request_id": request_id, "status": "cancelling"}
 
 
+@app.get("/audio/progress/{request_id}")
 @app.get("/videos/progress/{request_id}")
 @app.get("/images/progress/{request_id}")
 async def get_image_progress(request_id: str):
@@ -799,7 +847,7 @@ async def images_generations(req: ImageGenerationRequest) -> ImagesResponse:
         raise HTTPException(status_code=400, detail="Prompt is required")
 
     backend_id = req.model or DEFAULT_BACKEND
-    _reject_video_backend(backend_id)
+    _reject_non_image_backend(backend_id)
     n = req.n
 
     # Validate n cap
@@ -901,7 +949,7 @@ async def videos_generations(req: VideoGenerationRequest) -> VideosResponse:
     if not req.prompt.strip():
         raise HTTPException(status_code=400, detail="Prompt is required")
 
-    backend_id = req.model or _default_video_backend()
+    backend_id = req.model or _default_backend_for("video")
     if not _is_video_backend(backend_id):
         raise HTTPException(
             status_code=400,
@@ -1007,6 +1055,159 @@ async def get_video_file(name: str):
     return FileResponse(path, media_type="video/mp4")
 
 
+# ── POST /audio/speech ──────────────────────────────────────────
+
+
+def _audio_backend(model: Optional[str]) -> tuple[str, object]:
+    """Resolve and load the audio backend a voice route addresses."""
+    backend_id = model or _default_backend_for("audio")
+    if not _is_audio_backend(backend_id):
+        raise HTTPException(status_code=400, detail=f"'{backend_id}' is not an audio backend")
+    try:
+        return backend_id, get_backend(backend_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        console.log(f"[red]Backend '{backend_id}' failed to load: {e}")
+        raise HTTPException(status_code=500, detail=f"Backend load failed: {e}")
+
+
+@app.get("/audio/voices")
+async def audio_voices(model: Optional[str] = None):
+    """Voices an audio backend offers, as an OpenAI-style list.
+
+    Cloned voices (see POST /audio/voices) carry `custom: true` and a `name`.
+    """
+    backend_id, backend = _audio_backend(model)
+    return {
+        "object": "list",
+        "model": backend_id,
+        "default": backend.default_voice,
+        "data": [{"id": voice, "object": "voice"} for voice in backend.voices()]
+        + [
+            {"id": v["id"], "object": "voice", "name": v["name"], "custom": True}
+            for v in backend.custom_voices()
+        ],
+    }
+
+
+# A 30 s sample is ~1.4 MB as WAV; this leaves room for lossless and long files.
+MAX_VOICE_SAMPLE_BYTES = 25 * 1024 * 1024
+
+
+@app.post("/audio/voices")
+async def audio_voice_create(req: VoiceCreateRequest):
+    """Clone a voice from an uploaded sample; use the returned id as `voice`.
+
+    The id is a hash of the sample, so repeating the call is cheap and returns
+    the same id. Cloned voices live in memory only (newest few are kept), so
+    clients should register right before use rather than store the id.
+    """
+    backend_id, backend = _audio_backend(req.model)
+    try:
+        audio = _decode_audio_url(req.audio)
+    except Exception:
+        raise HTTPException(status_code=400, detail="audio must be a base64 data URL")
+    if not audio or len(audio) > MAX_VOICE_SAMPLE_BYTES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"audio sample must be 1 byte to {MAX_VOICE_SAMPLE_BYTES // 2**20} MB",
+        )
+    try:
+        voice = await asyncio.to_thread(backend.add_voice, audio, req.name)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except Exception as e:
+        console.log(f"[red]Voice creation failed: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+    return {"object": "voice", **voice, "model": backend_id}
+
+
+@app.post("/v1/audio/speech")
+@app.post("/audio/speech")
+async def audio_speech(req: SpeechRequest) -> Response:
+    """Text-to-speech, mirroring OpenAI's POST /v1/audio/speech.
+
+    The response body is the audio itself (no JSON envelope), with a matching
+    Content-Type. Poll /audio/progress/{request_id} and cancel via
+    /audio/cancellations/{id} using the `request_id` you supplied.
+    """
+    text = req.input.strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="input is required")
+    if req.stream_format == "sse":
+        raise HTTPException(
+            status_code=400, detail="stream_format 'sse' is not supported; use 'audio'"
+        )
+
+    backend_id = req.model or _default_backend_for("audio")
+    if not _is_audio_backend(backend_id):
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{backend_id}' is not an audio backend",
+        )
+
+    cancellation_event = _register_cancellation(req.request_id)
+    progress_state = _register_progress(req.request_id, 1)
+    temp_dir = Path(tempfile.mkdtemp())
+    _acquire_backend(backend_id)
+    try:
+        try:
+            backend = get_backend(backend_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Backend '{backend_id}' failed to load: {e}")
+            raise HTTPException(status_code=500, detail=f"Backend load failed: {e}")
+
+        voice = req.voice_id
+        if voice is not None and not backend.has_voice(voice):
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unknown voice '{voice}' (available: {', '.join(backend.voices())})",
+            )
+
+        output_file = str(temp_dir / "speech.wav")
+        config = _build_backend_config(
+            backend_id=backend_id,
+            size=None,
+            output_size=None,
+            true_cfg_scale=None,
+            seed=req.seed,
+            quality=None,
+            output_file=output_file,
+            extra={"voice": voice} if voice else None,
+        )
+        config["cancellation_event"] = cancellation_event
+        config["progress_state"] = progress_state
+
+        console.log(
+            f"[cyan]Speaking {len(text)} chars with {backend_id}"
+            + (f": {text}" if req.verbose else "")
+        )
+        try:
+            result = await asyncio.to_thread(
+                backend.execute, prompt=text, config=config, media=[]
+            )
+            wav_path = result[0] if isinstance(result, tuple) else result
+            audio = await asyncio.to_thread(
+                encode_speech, wav_path, req.response_format, req.speed
+            )
+        except GenerationCancelled:
+            raise HTTPException(status_code=409, detail="Generation cancelled")
+        except Exception as e:
+            console.log(f"[red]Speech generation failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+
+        console.log("[green]Generated speech")
+        return Response(content=audio, media_type=media_type(req.response_format))
+    finally:
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        _release_backend(backend_id)
+        _unregister_cancellation(req.request_id, cancellation_event)
+        _unregister_progress(req.request_id)
+
+
 # ── POST /images/edits ──────────────────────────────────────────
 
 
@@ -1022,7 +1223,7 @@ async def images_edits(req: ImageEditRequest) -> ImagesResponse:
         )
 
     backend_id = req.model or DEFAULT_BACKEND
-    _reject_video_backend(backend_id)
+    _reject_non_image_backend(backend_id)
     n = req.n
 
     if n > 4:

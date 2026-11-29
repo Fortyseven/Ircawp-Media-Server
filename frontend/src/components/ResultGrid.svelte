@@ -1,4 +1,6 @@
 <script>
+    import { speechExtension } from "../lib/audio-options.js";
+
     let { result = null } = $props();
 
     let comparing = $state(false);
@@ -8,6 +10,11 @@
     const sourceImage = $derived(result?.sourceImage ?? null);
 
     const isVideo = $derived(result?.kind === "video");
+    const isAudio = $derived(result?.kind === "audio");
+    // Generated speech lives in history as a Blob, like video.
+    let audioUrl = $state(null);
+    let audioEl = $state(null);
+    let audioDuration = $state(null);
     const fps = $derived(result?.video?.fps ?? 24);
     // Videos live in history as Blobs; the player needs an object URL that is
     // released as soon as the result changes or this view goes away.
@@ -22,6 +29,24 @@
         sourceDimensions = null;
         outputDimensions = {};
         videoInfo = null;
+        audioDuration = null;
+    });
+
+    $effect(() => {
+        const blob = result?.audio?.blob;
+        if (!blob) {
+            audioUrl = null;
+            return;
+        }
+        const url = URL.createObjectURL(blob);
+        audioUrl = url;
+        return () => URL.revokeObjectURL(url);
+    });
+
+    // A fresh clip plays right away; browsers may refuse until the user has
+    // interacted, in which case the controls are right there.
+    $effect(() => {
+        if (audioEl && audioUrl) audioEl.play?.()?.catch?.(() => {});
     });
 
     $effect(() => {
@@ -115,6 +140,12 @@
         {:else if result.size}
             <span>{result.size}</span>
         {/if}
+        {#if isAudio}
+            {#if result.voice}<span>{result.voice}</span>{/if}
+            {#if result.speed != null && result.speed !== 1}
+                <span>{result.speed}×</span>
+            {/if}
+        {/if}
         {#if result.seed !== undefined}
             <span>seed {result.seed}</span>
         {/if}
@@ -124,7 +155,48 @@
         <span>{new Date(result.created * 1000).toLocaleTimeString()}</span>
     </div>
 
-    {#if isVideo}
+    {#if isAudio}
+        <div class="grid">
+            <figure class="shot audio-shot">
+                {#if audioUrl}
+                    <!-- Generated speech: the text is the prompt line below. -->
+                    <!-- svelte-ignore a11y_media_has_caption -->
+                    <audio
+                        bind:this={audioEl}
+                        src={audioUrl}
+                        controls
+                        preload="auto"
+                        aria-label={result.prompt}
+                        onloadedmetadata={(e) =>
+                            (audioDuration = e.currentTarget.duration)}
+                    ></audio>
+                    <figcaption class="mono">
+                        <span>
+                            {result.format ?? "audio"}{audioDuration
+                                ? ` · ${audioDuration.toFixed(1)} s`
+                                : ""}
+                        </span>
+                        <a
+                            class="dl"
+                            href={audioUrl}
+                            download="ircawp-{result.created}.{speechExtension(
+                                result.format,
+                            )}"
+                        >
+                            download
+                        </a>
+                    </figcaption>
+                {:else}
+                    <div class="video-expired">
+                        <p class="mono">
+                            audio no longer stored — the text and seed are
+                            still in history.
+                        </p>
+                    </div>
+                {/if}
+            </figure>
+        </div>
+    {:else if isVideo}
         <div class="grid">
             <figure class="shot">
                 {#if videoUrl}

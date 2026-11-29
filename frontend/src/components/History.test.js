@@ -3,6 +3,7 @@ import { fireEvent, render, screen } from "@testing-library/svelte";
 import { describe, expect, it, vi } from "vitest";
 import History from "./History.svelte";
 import { POSTER_PLACEHOLDER } from "../lib/video.js";
+import { AUDIO_PLACEHOLDER } from "../lib/audio-options.js";
 
 const imageItem = {
     id: 1,
@@ -133,5 +134,78 @@ describe("History · prompt options menu", () => {
         expect(screen.queryByRole("menuitem", { name: /copy to media bin/i })).toBeNull();
         expect(screen.getByRole("menuitem", { name: /use prompt/i })).toBeTruthy();
         expect(screen.getByRole("menuitem", { name: /use seed/i })).toBeTruthy();
+    });
+});
+
+const audioItem = (overrides = {}) => ({
+    id: 3,
+    kind: "audio",
+    prompt: "Hello there.",
+    model: "pockettts",
+    voice: "alba",
+    speed: 1.5,
+    format: "mp3",
+    seed: 4,
+    created: 1700000000,
+    images: [],
+    audio: { blob: new Blob(["mp3"]), mime: "audio/mpeg" },
+    ...overrides,
+});
+
+const openMenu = async (container) => {
+    await fireEvent.click(container.querySelector(".frame-useprompt"));
+};
+
+describe("History · audio entries", () => {
+    it("shows the waveform tile, marks the frame as audio and labels the voice", () => {
+        const { container } = mount([audioItem()]);
+
+        const [frame] = frames(container);
+        expect(frame.classList.contains("audio")).toBe(true);
+        expect(frame.classList.contains("video")).toBe(false);
+        expect(frame.querySelector("img").getAttribute("src")).toBe(AUDIO_PLACEHOLDER);
+        expect(frame.querySelector(".frame-label").textContent).toBe("pockettts · alba");
+    });
+
+    it("describes the voice and speed in the tooltip", () => {
+        const { container } = mount([audioItem()]);
+
+        const title = frames(container)[0].querySelector(".frame-view").getAttribute("title");
+        expect(title).toContain("Hello there.");
+        expect(title).toContain("Voice: alba");
+        expect(title).toContain("Speed: 1.5×");
+    });
+
+    it("hands the text back as a prompt and the seed back", async () => {
+        const onuseprompt = vi.fn();
+        const onuseseed = vi.fn();
+        const { container } = mount([audioItem()], { onuseprompt, onuseseed });
+
+        await openMenu(container);
+        await fireEvent.click(screen.getByRole("menuitem", { name: /use prompt/i }));
+        await openMenu(container);
+        await fireEvent.click(screen.getByRole("menuitem", { name: /use seed/i }));
+
+        expect(onuseprompt).toHaveBeenCalledWith("Hello there.");
+        expect(onuseseed).toHaveBeenCalledWith(4);
+    });
+
+    it("can copy a stored clip into the media bin", async () => {
+        const oncopytobin = vi.fn();
+        const item = audioItem();
+        const { container } = mount([item], { oncopytobin });
+
+        await openMenu(container);
+        await fireEvent.click(screen.getByRole("menuitem", { name: /copy to media bin/i }));
+
+        expect(oncopytobin).toHaveBeenCalledWith(item);
+    });
+
+    it("offers no bin copy when the clip's file is gone", async () => {
+        const { container } = mount([audioItem({ audio: { blob: null } })]);
+
+        await openMenu(container);
+
+        expect(screen.queryByRole("menuitem", { name: /copy to media bin/i })).toBeNull();
     });
 });

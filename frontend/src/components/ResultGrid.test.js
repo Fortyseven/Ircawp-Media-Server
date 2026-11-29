@@ -129,3 +129,97 @@ describe("ResultGrid · video", () => {
         expect(screen.queryByRole("link", { name: /download/i })).toBeNull();
     });
 });
+
+const audioResult = (overrides = {}) => ({
+    kind: "audio",
+    model: "pockettts",
+    prompt: "Hello there.",
+    voice: "alba",
+    speed: 1,
+    format: "mp3",
+    seed: 4,
+    created: 1700000000,
+    images: [],
+    audio: { blob: new Blob(["mp3"], { type: "audio/mpeg" }), mime: "audio/mpeg" },
+    ...overrides,
+});
+
+describe("ResultGrid · audio", () => {
+    it("plays the clip in a player, not an image or video", () => {
+        const { container } = render(ResultGrid, { result: audioResult() });
+
+        const player = container.querySelector(".shot audio");
+        expect(player.getAttribute("src")).toBe("blob:fake-1");
+        expect(player.hasAttribute("controls")).toBe(true);
+        expect(container.querySelector(".shot img")).toBeNull();
+        expect(container.querySelector(".shot video")).toBeNull();
+    });
+
+    it("starts playing a fresh result", async () => {
+        render(ResultGrid, { result: audioResult() });
+        await Promise.resolve();
+
+        expect(HTMLMediaElement.prototype.play).toHaveBeenCalled();
+    });
+
+    it("offers the clip as a download in the format it was made in", () => {
+        render(ResultGrid, { result: audioResult({ format: "wav" }) });
+
+        const link = screen.getByRole("link", { name: /download/i });
+        expect(link.getAttribute("href")).toBe("blob:fake-1");
+        expect(link.getAttribute("download")).toBe("ircawp-1700000000.wav");
+    });
+
+    it("shows model, voice, a changed speed and seed, and the text", () => {
+        const { container } = render(ResultGrid, {
+            result: audioResult({ speed: 1.5 }),
+        });
+
+        const meta = container.querySelector(".result-meta").textContent;
+        expect(meta).toContain("pockettts");
+        expect(meta).toContain("alba");
+        expect(meta).toContain("1.5×");
+        expect(meta).toContain("seed 4");
+        expect(container.querySelector(".prompt-line").textContent).toContain(
+            "Hello there.",
+        );
+    });
+
+    it("leaves out the speed when it is normal", () => {
+        const { container } = render(ResultGrid, { result: audioResult() });
+
+        expect(container.querySelector(".result-meta").textContent).not.toContain("×");
+    });
+
+    it("reports the real duration once metadata loads", async () => {
+        const { container } = render(ResultGrid, { result: audioResult() });
+        const player = container.querySelector("audio");
+        Object.defineProperty(player, "duration", { value: 3.2 });
+
+        await fireEvent(player, new Event("loadedmetadata"));
+
+        expect(container.querySelector("figcaption").textContent).toContain("mp3 · 3.2 s");
+    });
+
+    it("revokes its object URL when the result changes or goes away", async () => {
+        const { rerender, unmount } = render(ResultGrid, { result: audioResult() });
+
+        await rerender({ result: audioResult({ created: 1700000001 }) });
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fake-1");
+
+        unmount();
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:fake-2");
+    });
+
+    it("explains a missing file instead of showing a dead player", () => {
+        const { container } = render(ResultGrid, {
+            result: audioResult({ audio: { blob: null } }),
+        });
+
+        expect(container.querySelector("audio")).toBeNull();
+        expect(screen.getByText(/no longer stored/i)).toBeTruthy();
+        expect(container.querySelector(".prompt-line").textContent).toContain(
+            "Hello there.",
+        );
+    });
+});

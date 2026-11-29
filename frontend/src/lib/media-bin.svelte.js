@@ -37,6 +37,19 @@ function contentHash(b64) {
     return lo.toString(16).padStart(8, "0") + hi.toString(16).padStart(8, "0");
 }
 
+// Bin entries are images or audio clips (voice samples for text-to-speech).
+export function isAudioEntry(entry) {
+    return !!entry && entry.mime.startsWith("audio/");
+}
+
+// "image", "audio" or "video": what the bin's filter buttons group by.
+export function entryKind(entry) {
+    const type = entry?.mime ?? "";
+    if (type.startsWith("audio/")) return "audio";
+    if (type.startsWith("video/")) return "video";
+    return "image";
+}
+
 function mimeFromDataUrl(dataUrl) {
     const end = dataUrl.indexOf(";");
     return dataUrl.slice(5, end > 5 ? end : undefined) || "image";
@@ -104,7 +117,7 @@ export function has(id) {
 
 // Add a media blob, deduped by content hash. Returns { id, added }:
 // existing content reuses its entry instead of creating a copy.
-export function addDataUrl(dataUrl, mime) {
+export function addDataUrl(dataUrl, mime, name) {
     if (!dataUrl || !dataUrl.startsWith("data:")) {
         throw new Error("addDataUrl: expected a data URL");
     }
@@ -118,6 +131,7 @@ export function addDataUrl(dataUrl, mime) {
         dataUrl,
         hash,
         mime: mime || mimeFromDataUrl(dataUrl),
+        ...(name ? { name } : {}),
         addedAt: Math.floor(Date.now() / 1000),
     };
     byId.set(entry.id, entry);
@@ -144,17 +158,40 @@ export async function readImageFiles(files) {
     return (await Promise.all(imageFiles.map(readFile))).filter(Boolean);
 }
 
-// Ingest dropped/pasted/browsed files (image types only).
+// Ingest dropped/pasted/browsed files (images and audio; other types skipped).
 export async function addFiles(files) {
-    const loaded = await readImageFiles(files);
-    for (const dataUrl of loaded) addDataUrl(dataUrl);
-    return loaded.length;
+    const media = [...files].filter(
+        (file) =>
+            file.type.startsWith("image/") || file.type.startsWith("audio/"),
+    );
+    const loaded = await Promise.all(
+        media.map(async (file) => ({
+            dataUrl: await readFile(file),
+            mime: file.type,
+            name: file.name,
+        })),
+    );
+    let count = 0;
+    for (const { dataUrl, mime, name } of loaded) {
+        if (!dataUrl) continue;
+        addDataUrl(dataUrl, mime, name);
+        count++;
+    }
+    return count;
 }
 
 // Import a history image (raw b64) as a bin copy. Deliberately a copy:
 // clearing history must not lose bin entries.
 export function importHistoryImage(b64Json) {
     return addDataUrl(`data:image/png;base64,${b64Json}`, "image/png");
+}
+
+// Import a generated clip (history audio) as a bin copy, so it can serve as a
+// voice sample. A copy for the same reason as importHistoryImage.
+export async function importHistoryAudio(blob, name) {
+    const dataUrl = await readFile(blob);
+    if (!dataUrl) return null;
+    return addDataUrl(dataUrl, blob.type || undefined, name);
 }
 
 function persist(entry) {

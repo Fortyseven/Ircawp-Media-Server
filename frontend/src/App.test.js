@@ -7,10 +7,15 @@ vi.mock("./lib/api.js", () => ({
     getBackends: vi.fn(),
     createImage: vi.fn(),
     createVideo: vi.fn(),
+    createSpeech: vi.fn(),
+    createVoice: vi.fn(),
+    getVoices: vi.fn(),
     cancelImage: vi.fn(),
     cancelVideo: vi.fn(),
+    cancelAudio: vi.fn(),
     getImageProgress: vi.fn(),
     getVideoProgress: vi.fn(),
+    getAudioProgress: vi.fn(),
     fetchVideoBlob: vi.fn(),
     rewritePrompt: vi.fn(),
     promptFromImages: vi.fn(),
@@ -22,12 +27,16 @@ vi.mock("./lib/db.js", () => ({
     deleteGeneration: vi.fn(async () => {}),
     clearHistory: vi.fn(async () => {}),
 }));
+const bin = vi.hoisted(() => ({ entries: [] }));
+
 vi.mock("./lib/media-bin.svelte.js", () => ({
     addDataUrl: () => ({ id: "x" }),
-    getEntries: () => [],
+    getEntries: () => bin.entries,
     getEntry: () => null,
     has: () => true,
     importHistoryImage: vi.fn(),
+    importHistoryAudio: vi.fn(),
+    isAudioEntry: (entry) => entry?.mime?.startsWith("audio/"),
     initMediaBin: async () => {},
     isReady: () => true,
     readImageFiles: async () => [],
@@ -66,9 +75,18 @@ const capabilities = {
         negative_prompt: false,
         schedulers: [],
     },
+    pockettts: {
+        media: "audio",
+        cfg: false,
+        seed: true,
+        steps: false,
+        negative_prompt: false,
+        schedulers: [],
+    },
 };
 
 const clip = new Blob(["clip"], { type: "video/mp4" });
+const speech = new Blob(["speech"], { type: "audio/mpeg" });
 
 // A promise the test settles by hand, to hold a generation "in flight".
 function deferred() {
@@ -95,6 +113,23 @@ beforeEach(() => {
         default: "qwenimage21",
         backends: ["minimaxh3video", "qwenimage21"],
         capabilities,
+    });
+    bin.entries = [];
+    api.getVoices.mockResolvedValue({
+        default: "alba",
+        data: [
+            { id: "alba", object: "voice" },
+            { id: "marius", object: "voice" },
+        ],
+    });
+    api.createVoice.mockResolvedValue({ id: "voice_clone1", name: "me.wav" });
+    api.createSpeech.mockResolvedValue({ blob: speech, mime: "audio/mpeg" });
+    api.cancelAudio.mockResolvedValue({});
+    api.getAudioProgress.mockResolvedValue({
+        n: 1,
+        image_index: 0,
+        step: 0,
+        total_steps: 0,
     });
     api.createVideo.mockResolvedValue({
         created: 1700000000,
@@ -400,5 +435,271 @@ describe("App · image generation (unchanged)", () => {
 
         await waitFor(() => expect(api.cancelImage).toHaveBeenCalled());
         expect(api.cancelVideo).not.toHaveBeenCalled();
+    });
+});
+
+describe("App · speech generation", () => {
+    beforeEach(() => {
+        api.getBackends.mockResolvedValue({
+            default: "qwenimage21",
+            backends: ["minimaxh3video", "pockettts", "qwenimage21"],
+            capabilities,
+        });
+    });
+
+    const speakButton = () => screen.getByRole("button", { name: /^speak$/i });
+
+    async function submitSpeech(utils, text = "Hello there.", voice) {
+        await fireEvent.change(utils.select, { target: { value: "pockettts" } });
+        await waitFor(() => expect(api.getVoices).toHaveBeenCalled());
+        await fireEvent.input(screen.getByPlaceholderText(/text to speak/i), {
+            target: { value: text },
+        });
+        if (voice) {
+            await waitFor(() =>
+                expect(
+                    screen.getByRole("combobox", { name: /^voice$/i }).querySelector(
+                        `option[value="${voice}"]`,
+                    ),
+                ).not.toBeNull(),
+            );
+            await fireEvent.change(screen.getByRole("combobox", { name: /^voice$/i }), {
+                target: { value: voice },
+            });
+        }
+        await fireEvent.click(speakButton());
+    }
+
+    async function endSpeech(inFlight) {
+        inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        await waitFor(() => expect(speakButton()).toBeTruthy());
+    }
+
+    it("speaks through the speech API and stores the clip in history", async () => {
+        const utils = await openApp();
+
+        await submitSpeech(utils, "Hello there.", "marius");
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        expect(api.createImage).not.toHaveBeenCalled();
+        expect(api.createVideo).not.toHaveBeenCalled();
+        expect(api.createVoice).not.toHaveBeenCalled();
+        const [params] = api.createSpeech.mock.calls[0];
+        expect(params).toMatchObject({
+            prompt: "Hello there.",
+            model: "pockettts",
+            voice: "marius",
+            speed: 1,
+            format: "mp3",
+        });
+        expect(typeof params.request_id).toBe("string");
+        expect(typeof params.seed).toBe("number");
+
+        const [record] = db.addGeneration.mock.calls[0];
+        expect(record).toMatchObject({
+            kind: "audio",
+            prompt: "Hello there.",
+            model: "pockettts",
+            voice: "marius",
+            cloned: false,
+            speed: 1,
+            format: "mp3",
+            seed: params.seed,
+            images: [],
+        });
+        expect(typeof record.created).toBe("number");
+        expect(record.audio).toEqual({ blob: speech, mime: "audio/mpeg" });
+        expect(playCue).toHaveBeenCalledWith("success");
+    });
+
+    it("shows the finished clip in a player", async () => {
+        const utils = await openApp();
+
+        await submitSpeech(utils);
+
+        await waitFor(() => expect(utils.container.querySelector("audio")).not.toBeNull());
+        expect(utils.container.querySelector("audio").getAttribute("src")).toBe(
+            "blob:app-test",
+        );
+    });
+
+    it("registers a bin clip as a voice first, then speaks with the id it got back", async () => {
+        bin.entries = [
+            {
+                id: "c1",
+                name: "me.wav",
+                mime: "audio/wav",
+                dataUrl: "data:audio/wav;base64,SAMPLE",
+            },
+        ];
+        const order = [];
+        api.createVoice.mockImplementation(async () => {
+            order.push("voice");
+            return { id: "voice_clone1", name: "me.wav" };
+        });
+        api.createSpeech.mockImplementation(async () => {
+            order.push("speech");
+            return { blob: speech, mime: "audio/mpeg" };
+        });
+        const utils = await openApp();
+
+        await submitSpeech(utils, "Clone me.", "bin:c1");
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalled());
+        expect(order).toEqual(["voice", "speech"]);
+        expect(api.createVoice.mock.calls[0][0]).toEqual({
+            audio: "data:audio/wav;base64,SAMPLE",
+            name: "me.wav",
+            model: "pockettts",
+        });
+        expect(api.createSpeech.mock.calls[0][0].voice).toBe("voice_clone1");
+        const [record] = db.addGeneration.mock.calls[0];
+        // The history keeps the clip's name, not the server's throwaway id.
+        expect(record).toMatchObject({ voice: "me.wav", cloned: true });
+    });
+
+    it("registers the sample again on every generation", async () => {
+        bin.entries = [
+            { id: "c1", name: "me.wav", mime: "audio/wav", dataUrl: "data:audio/wav;base64,S" },
+        ];
+        const utils = await openApp();
+
+        await submitSpeech(utils, "One.", "bin:c1");
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        await waitFor(() => expect(speakButton().disabled).toBe(false));
+        await fireEvent.click(speakButton());
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(2));
+
+        // The server forgets voices on unload or restart, so nothing is cached here.
+        expect(api.createVoice).toHaveBeenCalledTimes(2);
+    });
+
+    it("stops before speaking when the voice cannot be registered", async () => {
+        bin.entries = [
+            { id: "c1", name: "me.wav", mime: "audio/wav", dataUrl: "data:audio/wav;base64,S" },
+        ];
+        api.createVoice.mockRejectedValue(
+            new Error("could not read the audio sample (unsupported or corrupt audio)"),
+        );
+        const utils = await openApp();
+
+        await submitSpeech(utils, "Clone me.", "bin:c1");
+
+        await waitFor(() =>
+            expect(screen.getByRole("alert").textContent).toContain("could not read"),
+        );
+        expect(api.createSpeech).not.toHaveBeenCalled();
+        expect(db.addGeneration).not.toHaveBeenCalled();
+        expect(playCue).toHaveBeenCalledWith("error");
+    });
+
+    it("polls the audio progress route, never the image or video one", async () => {
+        const inFlight = deferred();
+        api.createSpeech.mockReturnValue(inFlight.promise);
+        api.getAudioProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 3,
+            total_steps: 0,
+        });
+        const utils = await openApp();
+
+        await submitSpeech(utils);
+
+        await waitFor(() => expect(api.getAudioProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        expect(api.getAudioProgress).toHaveBeenCalledWith(
+            api.createSpeech.mock.calls[0][0].request_id,
+        );
+        expect(api.getImageProgress).not.toHaveBeenCalled();
+        expect(api.getVideoProgress).not.toHaveBeenCalled();
+        await endSpeech(inFlight);
+    });
+
+    it("shows an indeterminate bar counting chunks, since the length is unknown", async () => {
+        const inFlight = deferred();
+        api.createSpeech.mockReturnValue(inFlight.promise);
+        api.getAudioProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 3,
+            total_steps: 0,
+        });
+        const utils = await openApp();
+
+        await submitSpeech(utils);
+
+        await waitFor(() =>
+            expect(utils.container.querySelector(".progress-label").textContent).toMatch(
+                /speaking · 3 chunks · 0:0\d/,
+            ),
+        );
+        const bar = screen.getByRole("progressbar", { name: /speech generation progress/i });
+        expect(bar.classList.contains("indeterminate")).toBe(true);
+        expect(bar.hasAttribute("aria-valuenow")).toBe(false);
+        expect(screen.getByText("speaking…")).toBeTruthy();
+        await endSpeech(inFlight);
+    });
+
+    it("cancels through the audio route on escape and aborts the request", async () => {
+        const inFlight = deferred();
+        api.createSpeech.mockImplementation((_params, signal) => {
+            signal.addEventListener("abort", () =>
+                inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+            return inFlight.promise;
+        });
+        const utils = await openApp();
+        await submitSpeech(utils);
+        await waitFor(() => expect(api.createSpeech).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(api.cancelAudio).toHaveBeenCalledWith(
+            api.createSpeech.mock.calls[0][0].request_id,
+        ));
+        expect(api.cancelImage).not.toHaveBeenCalled();
+        expect(api.cancelVideo).not.toHaveBeenCalled();
+        await waitFor(() => expect(speakButton()).toBeTruthy());
+        expect(playCue).not.toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+
+    it("still aborts when the server does not know the request yet (voice encoding)", async () => {
+        bin.entries = [
+            { id: "c1", name: "me.wav", mime: "audio/wav", dataUrl: "data:audio/wav;base64,S" },
+        ];
+        // Registration has no request_id server-side, so cancelling it 404s.
+        api.cancelAudio.mockRejectedValue(new Error("Request not found"));
+        const inFlight = deferred();
+        api.createVoice.mockImplementation((_params, signal) => {
+            signal.addEventListener("abort", () =>
+                inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+            );
+            return inFlight.promise;
+        });
+        const utils = await openApp();
+        await submitSpeech(utils, "Clone me.", "bin:c1");
+        await waitFor(() => expect(api.createVoice).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(speakButton()).toBeTruthy());
+        expect(api.createSpeech).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("reports a generation error and stores nothing", async () => {
+        api.createSpeech.mockRejectedValue(new Error("Unknown voice 'zzz'"));
+        const utils = await openApp();
+
+        await submitSpeech(utils);
+
+        await waitFor(() =>
+            expect(screen.getByRole("alert").textContent).toContain("Unknown voice 'zzz'"),
+        );
+        expect(playCue).toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
     });
 });

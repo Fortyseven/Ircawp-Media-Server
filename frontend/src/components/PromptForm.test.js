@@ -3,10 +3,19 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/svelte";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { memoryStorage } from "../test-utils/memory-storage.js";
 
+const bin = vi.hoisted(() => ({ entries: [] }));
+
+vi.mock("../lib/api.js", () => ({
+    getVoices: vi.fn(),
+    promptFromImages: vi.fn(),
+    unloadBackends: vi.fn(),
+}));
+
 // The media bin talks to IndexedDB; the form only needs its read side.
 vi.mock("../lib/media-bin.svelte.js", () => ({
     addDataUrl: () => ({ id: "x" }),
-    getEntries: () => [],
+    getEntries: () => bin.entries,
+    isAudioEntry: (entry) => entry?.mime?.startsWith("audio/"),
     getEntry: (id) => ({ dataUrl: `data:test/${id}` }),
     has: () => true,
     isReady: () => true,
@@ -16,6 +25,7 @@ vi.mock("../lib/media-bin.svelte.js", () => ({
 }));
 
 import PromptForm from "./PromptForm.svelte";
+import { getVoices } from "../lib/api.js";
 
 const capabilities = {
     qwenimage21: {
@@ -33,6 +43,15 @@ const capabilities = {
         cfg_experimental: false,
         seed: true,
         steps: true,
+        negative_prompt: false,
+        schedulers: [],
+    },
+    pockettts: {
+        media: "audio",
+        cfg: false,
+        cfg_experimental: false,
+        seed: true,
+        steps: false,
         negative_prompt: false,
         schedulers: [],
     },
@@ -63,6 +82,15 @@ const field = (name) => screen.queryByLabelText(new RegExp(`^${name}`, "i"));
 
 beforeEach(() => {
     vi.stubGlobal("localStorage", memoryStorage());
+    bin.entries = [];
+    getVoices.mockResolvedValue({
+        default: "alba",
+        data: [
+            { id: "alba", object: "voice" },
+            { id: "marius", object: "voice" },
+            { id: "voice_old", object: "voice", name: "stale", custom: true },
+        ],
+    });
 });
 afterEach(() => vi.unstubAllGlobals());
 
@@ -75,6 +103,18 @@ describe("PromptForm · model list", () => {
         expect(
             [...groups[1].querySelectorAll("option")].map((o) => o.value),
         ).toEqual(["minimaxh3video"]);
+    });
+
+    it("adds a speech group when there are speech models", () => {
+        const { container } = mount({
+            backends: ["minimaxh3video", "pockettts", "qwenimage21"],
+        });
+
+        const groups = [...container.querySelectorAll(".model-pick optgroup")];
+        expect(groups.map((g) => g.label)).toEqual(["image", "video", "speech"]);
+        expect(
+            [...groups[2].querySelectorAll("option")].map((o) => o.value),
+        ).toEqual(["pockettts"]);
     });
 
     it("stays a flat list when there are no video models", () => {
@@ -372,5 +412,260 @@ describe("PromptForm · video match source", () => {
             videoSize: "match-source",
             videoOutputSize: 576,
         });
+    });
+});
+
+
+describe("PromptForm · speech mode", () => {
+    const clip = (id, name, mime = "audio/wav") => ({
+        id,
+        name,
+        mime,
+        dataUrl: `data:${mime};base64,${id}`,
+    });
+
+    async function speechForm(props) {
+        const form = mount({
+            backends: ["minimaxh3video", "pockettts", "qwenimage21"],
+            ...props,
+        });
+        await pickModel(form.modelSelect, "pockettts");
+        await waitFor(() => expect(getVoices).toHaveBeenCalled());
+        return form;
+    }
+    const textBox = () => screen.getByPlaceholderText(/text to speak/i);
+    const voiceSelect = () => screen.getByRole("combobox", { name: /^voice$/i });
+    const speak = () => screen.getByRole("button", { name: /^speak$/i });
+
+    it("replaces templates, images and sizing with text, voice, speed and format", async () => {
+        await speechForm();
+
+        expect(field("template")).toBeNull();
+        expect(screen.queryByText("manage")).toBeNull();
+        expect(screen.queryByLabelText(/editing images/i)).toBeNull();
+        expect(screen.queryByText(/rewrite prompt/i)).toBeNull();
+        expect(field("aspect")).toBeNull();
+        expect(field("output")).toBeNull();
+        expect(field("images")).toBeNull();
+        expect(field("steps")).toBeNull();
+        expect(field("cfg")).toBeNull();
+        expect(field("speed")).not.toBeNull();
+        expect(field("format")).not.toBeNull();
+        expect(field("seed")).not.toBeNull();
+        expect(screen.getByText("text")).toBeTruthy();
+        expect(speak()).toBeTruthy();
+    });
+
+    it("lists the server's built-in voices but never its stale cloned ones", async () => {
+        await speechForm();
+
+        await waitFor(() =>
+            expect(
+                [...voiceSelect().querySelectorAll("option")].map((o) => o.value),
+            ).toEqual(["", "alba", "marius"]),
+        );
+        expect(getVoices).toHaveBeenCalledWith("pockettts");
+        expect(voiceSelect().querySelector("option").textContent).toContain("alba");
+    });
+
+    it("offers media-bin audio clips as voices to clone, and no images", async () => {
+        bin.entries = [
+            { id: "img", mime: "image/png", dataUrl: "data:image/png;base64,x" },
+            clip("c1", "me.wav"),
+            clip("c2", "friend.mp3", "audio/mpeg"),
+        ];
+        await speechForm();
+
+        const group = voiceSelect().querySelector('optgroup[label="clone from media bin"]');
+        expect([...group.querySelectorAll("option")].map((o) => o.textContent.trim())).toEqual([
+            "me.wav",
+            "friend.mp3",
+        ]);
+    });
+
+    it("submits a built-in voice by name, with the text as the prompt", async () => {
+        const { ongenerate } = await speechForm();
+        await waitFor(() => expect(voiceSelect().querySelectorAll("option")).toHaveLength(3));
+
+        await fireEvent.input(textBox(), { target: { value: "  Hello there.  " } });
+        await fireEvent.change(voiceSelect(), { target: { value: "marius" } });
+        await fireEvent.click(speak());
+
+        const params = ongenerate.mock.calls[0][0];
+        expect(params).toMatchObject({
+            kind: "audio",
+            prompt: "Hello there.",
+            model: "pockettts",
+            voice: "marius",
+            voiceName: "marius",
+            speed: 1,
+            format: "mp3",
+        });
+        expect(params.voiceSample).toBeUndefined();
+        expect(typeof params.seed).toBe("number");
+        expect(params.images).toBeUndefined();
+    });
+
+    it("sends the sample itself, not a voice name, when a bin clip is chosen", async () => {
+        bin.entries = [clip("c1", "me.wav")];
+        const { ongenerate } = await speechForm();
+
+        await fireEvent.input(textBox(), { target: { value: "Clone me." } });
+        await fireEvent.change(voiceSelect(), { target: { value: "bin:c1" } });
+        await fireEvent.click(speak());
+
+        const params = ongenerate.mock.calls[0][0];
+        expect(params.voice).toBeUndefined();
+        expect(params.voiceSample).toBe("data:audio/wav;base64,c1");
+        expect(params.voiceName).toBe("me.wav");
+    });
+
+    it("takes a clip dropped from the media bin as the voice", async () => {
+        bin.entries = [clip("c1", "me.wav")];
+        const { ongenerate } = await speechForm();
+        const target = screen.getByRole("group", { name: /^voice$/i });
+
+        await fireEvent.drop(target, {
+            dataTransfer: {
+                types: ["application/x-ircawp-bin-audio"],
+                getData: () => JSON.stringify(["c1"]),
+            },
+        });
+        await fireEvent.input(textBox(), { target: { value: "Hi." } });
+        await fireEvent.click(speak());
+
+        expect(ongenerate.mock.calls[0][0].voiceSample).toBe("data:audio/wav;base64,c1");
+    });
+
+    it("ignores an image dragged from the bin onto the voice field", async () => {
+        const { ongenerate } = await speechForm();
+        const target = screen.getByRole("group", { name: /^voice$/i });
+
+        await fireEvent.drop(target, {
+            dataTransfer: {
+                types: ["application/x-ircawp-bin"],
+                getData: () => JSON.stringify(["img"]),
+            },
+        });
+        await fireEvent.input(textBox(), { target: { value: "Hi." } });
+        await fireEvent.click(speak());
+
+        expect(ongenerate.mock.calls[0][0].voiceSample).toBeUndefined();
+    });
+
+    it("falls back to the default voice when the chosen clip was deleted since", async () => {
+        bin.entries = [clip("c1", "me.wav")];
+        const first = await speechForm();
+        await fireEvent.change(voiceSelect(), { target: { value: "bin:c1" } });
+        first.unmount();
+
+        // The choice survives in the saved draft; the clip no longer does.
+        bin.entries = [];
+        const { ongenerate } = await speechForm();
+        expect(voiceSelect().value).toBe("");
+        await fireEvent.input(textBox(), { target: { value: "Hi." } });
+        await fireEvent.click(speak());
+
+        const params = ongenerate.mock.calls[0][0];
+        expect(params.voiceSample).toBeUndefined();
+        expect(params.voice).toBeUndefined();
+    });
+
+    it("sends the chosen speed and format", async () => {
+        const { ongenerate } = await speechForm();
+
+        await fireEvent.input(textBox(), { target: { value: "Fast." } });
+        await fireEvent.input(field("speed"), { target: { value: "1.5" } });
+        await fireEvent.change(field("format"), { target: { value: "wav" } });
+        await fireEvent.click(speak());
+
+        expect(ongenerate.mock.calls[0][0]).toMatchObject({ speed: 1.5, format: "wav" });
+    });
+
+    it("keeps the chosen seed", async () => {
+        const { ongenerate } = await speechForm();
+
+        await fireEvent.input(textBox(), { target: { value: "Again." } });
+        await fireEvent.input(field("seed"), { target: { value: "42" } });
+        await fireEvent.click(speak());
+
+        expect(ongenerate.mock.calls[0][0].seed).toBe(42);
+    });
+
+    it("refuses an empty text, text over the server's limit, and a speed out of range", async () => {
+        await speechForm();
+        expect(speak().disabled).toBe(true);
+
+        await fireEvent.input(textBox(), { target: { value: "a".repeat(4097) } });
+        expect(speak().disabled).toBe(true);
+        expect(screen.getByText(/4097 \/ 4096/)).toBeTruthy();
+
+        await fireEvent.input(textBox(), { target: { value: "a".repeat(4096) } });
+        expect(speak().disabled).toBe(false);
+
+        await fireEvent.input(field("speed"), { target: { value: "5" } });
+        expect(speak().disabled).toBe(true);
+        await fireEvent.input(field("speed"), { target: { value: "0.2" } });
+        expect(speak().disabled).toBe(true);
+        await fireEvent.input(field("speed"), { target: { value: "0.25" } });
+        expect(speak().disabled).toBe(false);
+    });
+
+    it("never applies a template to the text, even one chosen earlier", async () => {
+        localStorage.setItem(
+            "ircawp-media-templates",
+            JSON.stringify({
+                templates: [{ name: "pixar", body: "pixar style, {prompt}" }],
+            }),
+        );
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({ settings: { templateName: "pixar" } }),
+        );
+        const { ongenerate, modelSelect } = await speechForm();
+
+        await fireEvent.input(textBox(), { target: { value: "Plain words." } });
+        await fireEvent.click(speak());
+        expect(ongenerate.mock.calls[0][0].prompt).toBe("Plain words.");
+
+        // The same template is live in image mode, so the check above is real.
+        await pickModel(modelSelect, "qwenimage21");
+        await fireEvent.click(screen.getByRole("button", { name: /^generate$/i }));
+        expect(ongenerate.mock.calls[1][0].prompt).toBe("pixar style, Plain words.");
+    });
+
+    it("does not describe an image dropped on the text box", async () => {
+        await speechForm();
+
+        await fireEvent.drop(textBox(), {
+            dataTransfer: {
+                types: ["Files"],
+                getData: () => "",
+                files: [new File(["x"], "a.png", { type: "image/png" })],
+            },
+        });
+
+        expect(textBox().value).toBe("");
+    });
+
+    it("reports a voice list failure without blocking speech", async () => {
+        getVoices.mockRejectedValue(new Error("HTTP 500"));
+        const { ongenerate } = await speechForm();
+
+        await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("HTTP 500"));
+        await fireEvent.input(textBox(), { target: { value: "Still works." } });
+        await fireEvent.click(speak());
+
+        expect(ongenerate).toHaveBeenCalled();
+    });
+
+    it("leaves image mode untouched after switching back", async () => {
+        const form = await speechForm();
+
+        await pickModel(form.modelSelect, "qwenimage21");
+
+        expect(field("aspect")).not.toBeNull();
+        expect(field("template")).not.toBeNull();
+        expect(field("speed")).toBeNull();
     });
 });

@@ -7,6 +7,8 @@
         getInitError,
         retryInit,
         addFiles,
+        entryKind,
+        isAudioEntry,
         remove,
         clear,
     } from "../lib/media-bin.svelte.js";
@@ -14,11 +16,42 @@
     let { onimportfromhistory } = $props();
 
     const BIN_TYPE = "application/x-ircawp-bin";
+    // Audio clips drag under their own type so the image drop targets (editing
+    // tray, describe-from-image prompt) never see them.
+    const BIN_AUDIO_TYPE = "application/x-ircawp-bin-audio";
     const HISTORY_TYPE = "application/x-ircawp-history";
 
     const entries = $derived(getEntries());
     const traySet = $derived(new Set(getTrayIds()));
     const initError = $derived(getInitError());
+
+    const FILTERS = ["all", "image", "video", "audio"];
+    let filter = $state("all");
+    const counts = $derived({
+        all: entries.length,
+        image: entries.filter((e) => entryKind(e) === "image").length,
+        video: entries.filter((e) => entryKind(e) === "video").length,
+        audio: entries.filter((e) => entryKind(e) === "audio").length,
+    });
+    // A filter whose last entry was deleted falls back to showing everything.
+    const activeFilter = $derived(counts[filter] > 0 ? filter : "all");
+    const visible = $derived(
+        activeFilter === "all"
+            ? entries
+            : entries.filter((e) => entryKind(e) === activeFilter),
+    );
+    // "clear" acts on what is shown, so clearing the audio view keeps the images.
+    const clearable = $derived(
+        visible.filter((e) => !traySet.has(e.id)),
+    );
+
+    function clearVisible() {
+        const keep = new Set(traySet);
+        for (const entry of entries) {
+            if (!visible.includes(entry)) keep.add(entry.id);
+        }
+        clear(keep);
+    }
     let dragging = $state(false);
 
     let fileInput;
@@ -75,7 +108,36 @@
     ondrop={handleDrop}
 >
     <div class="media-bin-head">
-        <h2 class="mono">media bin · {entries.length}</h2>
+        <div class="media-bin-title">
+            <h2 class="mono">
+                media bin · {activeFilter === "all"
+                    ? entries.length
+                    : `${visible.length} of ${entries.length}`}
+            </h2>
+            {#if entries.length}
+                <div
+                    class="bin-filters"
+                    role="group"
+                    aria-label="Filter media"
+                >
+                    {#each FILTERS as kind}
+                        <button
+                            type="button"
+                            class="bin-filter mono"
+                            class:active={activeFilter === kind}
+                            aria-pressed={activeFilter === kind}
+                            disabled={counts[kind] === 0}
+                            title={counts[kind] === 0
+                                ? `no ${kind} in the bin`
+                                : `${counts[kind]} ${kind}`}
+                            onclick={() => (filter = kind)}
+                        >
+                            {kind}
+                        </button>
+                    {/each}
+                </div>
+            {/if}
+        </div>
         {#if entries.length}
             <div class="media-bin-actions">
                 <button
@@ -88,13 +150,13 @@
                 <button
                     type="button"
                     class="ghost mono"
-                    disabled={!entries.some((e) => !traySet.has(e.id))}
+                    disabled={clearable.length === 0}
                     title={traySet.size
-                        ? "clears everything except images in the editing queue"
+                        ? "clears everything shown except images in the editing queue"
                         : undefined}
-                    onclick={() => clear(traySet)}
+                    onclick={clearVisible}
                 >
-                    clear all
+                    clear {activeFilter}
                 </button>
             </div>
         {/if}
@@ -102,16 +164,23 @@
 
     {#if entries.length}
         <div class="bin-grid">
-            {#each entries as entry (entry.id)}
+            {#each visible as entry (entry.id)}
+                {@const audio = isAudioEntry(entry)}
                 <MediaFrame
-                    src={entry.dataUrl}
-                    label={entry.mime.split("/").pop()}
-                    showLabel={false}
-                    title="drag into editing images, or onto the prompt to describe it"
+                    src={audio ? undefined : entry.dataUrl}
+                    audioSrc={audio ? entry.dataUrl : null}
+                    audioMark={audio}
+                    label={audio
+                        ? (entry.name ?? "voice clip")
+                        : entry.mime.split("/").pop()}
+                    showLabel={audio}
+                    title={audio
+                        ? "drag onto the voice field to speak in this voice"
+                        : "drag into editing images, or onto the prompt to describe it"}
                     draggable
                     ondragstart={(e) => {
                         e.dataTransfer.setData(
-                            BIN_TYPE,
+                            audio ? BIN_AUDIO_TYPE : BIN_TYPE,
                             JSON.stringify([entry.id]),
                         );
                         e.dataTransfer.effectAllowed = "copy";
@@ -149,7 +218,7 @@
     <input
         bind:this={fileInput}
         type="file"
-        accept="image/*"
+        accept="image/*,audio/*"
         multiple
         hidden
         onchange={handleBrowse}

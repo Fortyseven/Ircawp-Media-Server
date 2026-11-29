@@ -856,6 +856,55 @@ body {
   gap: 0.4rem;
 }
 
+.media-bin-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+}
+
+/* Small segmented filter under the bin title. */
+.bin-filters {
+  display: flex;
+  gap: 0.3rem;
+}
+
+.bin-filter {
+  font-size: 0.62rem;
+  letter-spacing: 0.08em;
+  text-transform: lowercase;
+  color: var(--dim);
+  background: none;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 0.12rem 0.6rem;
+  cursor: pointer;
+  transition:
+    color 0.15s,
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.bin-filter:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--border-bright);
+}
+
+.bin-filter.active {
+  color: var(--amber);
+  border-color: var(--amber);
+  background: var(--amber-dim);
+}
+
+.bin-filter:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.bin-filter:focus-visible {
+  outline: 2px solid var(--amber-bright);
+  outline-offset: 1px;
+}
+
 .bin-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
@@ -1294,4 +1343,106 @@ body {
 
 ::-webkit-scrollbar-thumb:hover {
   background: var(--amber);
+}
+
+/* ── Audio (text-to-speech) ─────────────────────────────────── */
+
+/* Play tile for a voice-sample clip in the media bin. */
+.audio-thumb {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-height: 72px;
+  padding: 0;
+  border: 0;
+  cursor: pointer;
+  color: var(--amber);
+  background: var(--bg-deep);
+}
+
+.audio-thumb:focus-visible {
+  outline: 2px solid var(--amber-bright);
+  outline-offset: -2px;
+}
+
+.audio-bars {
+  position: absolute;
+  inset: 12% 14% 26%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+
+.audio-bars i {
+  flex: 1;
+  border-radius: 2px;
+  background: currentColor;
+}
+
+.audio-thumb:hover .audio-bars,
+.audio-thumb.playing .audio-bars {
+  opacity: 0.9;
+}
+
+.audio-play {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  margin-bottom: 0.9rem;
+  border-radius: 50%;
+  font-size: 0.8rem;
+  color: var(--bg-deep);
+  background: var(--amber);
+}
+
+.audio-thumb:hover .audio-play {
+  background: var(--amber-bright);
+}
+
+.bin-grid .frame .audio-thumb {
+  aspect-ratio: auto;
+}
+
+/* Audio entries are told apart from images by a note mark. */
+.frame.audio .frame-label::before {
+  content: "♪ ";
+  color: var(--amber);
+}
+
+/* A generated clip: the player, with the prompt line below as its transcript.
+   Unlike a picture it has no size to fill, so it hugs its controls. */
+.shot.audio-shot {
+  align-self: start;
+}
+
+.shot audio {
+  display: block;
+  width: calc(100% - 1.2rem);
+  margin: 1rem 0.6rem 0.4rem;
+}
+
+/* The voice field accepts a clip dragged from the media bin. */
+.voice-pick {
+  border: 1px solid transparent;
+  border-radius: 8px;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.voice-pick select {
+  width: 100%;
+}
+
+.voice-pick.drop-target {
+  border-color: var(--amber);
+  background: var(--amber-dim);
 }

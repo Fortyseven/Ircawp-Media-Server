@@ -1,6 +1,7 @@
 <script>
     import MediaFrame from "./MediaFrame.svelte";
     import { POSTER_PLACEHOLDER } from "../lib/video.js";
+    import { AUDIO_PLACEHOLDER } from "../lib/audio-options.js";
 
     const HISTORY_TYPE = "application/x-ircawp-history";
 
@@ -28,6 +29,11 @@
         if (item.trueCfgScale != null) lines.push(`CFG: ${item.trueCfgScale}`);
         if (item.seed != null) lines.push(`Seed: ${item.seed}`);
         if (item.scheduler) lines.push(`Scheduler: ${item.scheduler}`);
+        if (item.kind === "audio") {
+            if (item.voice) lines.push(`Voice: ${item.voice}`);
+            if (item.speed != null && item.speed !== 1)
+                lines.push(`Speed: ${item.speed}×`);
+        }
         if (item.kind === "video") {
             if (item.seconds) lines.push(`Length: ${item.seconds} s`);
             if (item.size) lines.push(`Size: ${item.size}`);
@@ -37,11 +43,15 @@
     }
 
     function frameSource(item) {
+        if (item.kind === "audio") return AUDIO_PLACEHOLDER;
         if (item.kind === "video") return item.poster ?? POSTER_PLACEHOLDER;
         return `data:image/png;base64,${item.images[0]?.b64_json}`;
     }
 
     function frameLabel(item) {
+        if (item.kind === "audio") {
+            return item.voice ? `${item.model} · ${item.voice}` : item.model;
+        }
         if (item.kind === "video") {
             return item.seconds ? `${item.model} · ${item.seconds} s` : item.model;
         }
@@ -88,6 +98,7 @@
                         title={itemTooltip(item)}
                         active={item.id === activeId}
                         video={item.kind === "video"}
+                        audioMark={item.kind === "audio"}
                         badge={item.kind === "video" && item.video?.expired
                             ? "expired"
                             : null}
@@ -171,11 +182,13 @@
                 >
                     use seed
                 </button>
-                {#if openItem.kind !== "video"}
+                {#if openItem.kind !== "video" && (openItem.kind !== "audio" || openItem.audio?.blob)}
                     <button
                         type="button"
                         role="menuitem"
-                        title="Import a copy of this image into the media bin"
+                        title={openItem.kind === "audio"
+                            ? "Import a copy of this clip into the media bin (usable as a voice sample)"
+                            : "Import a copy of this image into the media bin"}
                         onclick={(e) => {
                             e.stopPropagation();
                             oncopytobin(openItem);

@@ -141,6 +141,67 @@ export async function fetchVideoBlob(url, signal) {
     return res.blob();
 }
 
+// ── Audio (text-to-speech) ──────────────────────────────────────
+// Mirrors OpenAI's createSpeech: the response body is the audio itself, not
+// JSON, so it is read as a Blob. Progress/cancel are keyed by `request_id`
+// like the other kinds.
+
+export async function createSpeech(params, signal) {
+    const { request_id, prompt, model, voice, speed, format, seed } = params;
+    const body = clean({
+        request_id,
+        input: prompt,
+        model,
+        voice: voice ? { id: voice } : undefined,
+        speed,
+        response_format: format,
+        seed,
+    });
+    const res = await fetch("/audio/speech", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+        signal,
+    });
+    if (!res.ok) {
+        let detail;
+        try {
+            detail = (await res.json())?.detail;
+        } catch {
+            // non-JSON error body
+        }
+        throw new Error(
+            typeof detail === "string"
+                ? detail
+                : Array.isArray(detail)
+                  ? detail.map((d) => d.msg).join("; ")
+                  : `HTTP ${res.status}`,
+        );
+    }
+    const mime = res.headers.get("content-type") || "audio/mpeg";
+    return { blob: await res.blob(), mime };
+}
+
+// Clone a voice from a sample (a data URL). The id is a hash of the sample,
+// so registering the same clip again is cheap; the server forgets voices on
+// unload/restart, so register right before use.
+export async function createVoice({ audio, name, model }, signal) {
+    return postJSON("/audio/voices", clean({ audio, name, model }), signal);
+}
+
+export async function getVoices(model) {
+    const query = model ? `?model=${encodeURIComponent(model)}` : "";
+    return request(`/audio/voices${query}`);
+}
+
+export async function cancelAudio(requestId) {
+    return postJSON(`/audio/cancellations/${encodeURIComponent(requestId)}`);
+}
+
+export async function getAudioProgress(requestId) {
+    return request(`/audio/progress/${encodeURIComponent(requestId)}`);
+}
+
 // ── LLM proxy (prompt rewriting / describe-images) ─────────────
 // All LLM inference runs server-side (config.yml `llm` section); the
 // browser only sends the raw materials and receives the text back.

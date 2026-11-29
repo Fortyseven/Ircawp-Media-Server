@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+    cancelAudio,
     cancelVideo,
+    createSpeech,
     createVideo,
+    createVoice,
+    getAudioProgress,
+    getVoices,
     fetchVideoBlob,
     getBackends,
     getVideoProgress,
@@ -181,5 +186,126 @@ describe("getBackends", () => {
         await getBackends();
 
         expect(lastCall().url).toBe("/backends?media=all");
+    });
+});
+
+describe("createSpeech", () => {
+    const audioResponse = (status = 200, type = "audio/mpeg") =>
+        new Response(new Blob(["mp3-bytes"], { type }), {
+            status,
+            headers: { "Content-Type": type },
+        });
+
+    it("posts OpenAI's createSpeech fields and returns the audio as a blob", async () => {
+        fetchMock.mockResolvedValue(audioResponse());
+
+        const res = await createSpeech({
+            request_id: "r1",
+            prompt: "Hello there.",
+            model: "pockettts",
+            voice: "voice_abc",
+            speed: 1.25,
+            format: "wav",
+            seed: 4,
+        });
+
+        const { url, body } = lastCall();
+        expect(url).toBe("/audio/speech");
+        expect(body).toEqual({
+            request_id: "r1",
+            input: "Hello there.",
+            model: "pockettts",
+            voice: { id: "voice_abc" },
+            speed: 1.25,
+            response_format: "wav",
+            seed: 4,
+        });
+        expect(res.mime).toBe("audio/mpeg");
+        expect(await res.blob.text()).toBe("mp3-bytes");
+    });
+
+    it("omits what was not given, so the server's defaults apply", async () => {
+        fetchMock.mockResolvedValue(audioResponse());
+
+        await createSpeech({ prompt: "hi" });
+
+        expect(lastCall().body).toEqual({ input: "hi" });
+    });
+
+    it("surfaces the server's error detail", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ detail: "Unknown voice 'x'" }, 400));
+
+        await expect(createSpeech({ prompt: "hi" })).rejects.toThrow("Unknown voice 'x'");
+    });
+
+    it("joins validation errors into one message", async () => {
+        fetchMock.mockResolvedValue(
+            jsonResponse({ detail: [{ msg: "too long" }, { msg: "bad speed" }] }, 422),
+        );
+
+        await expect(createSpeech({ prompt: "hi" })).rejects.toThrow("too long; bad speed");
+    });
+
+    it("falls back to the status for a non-JSON failure", async () => {
+        fetchMock.mockResolvedValue(new Response("boom", { status: 500 }));
+
+        await expect(createSpeech({ prompt: "hi" })).rejects.toThrow("HTTP 500");
+    });
+
+    it("passes the abort signal through", async () => {
+        fetchMock.mockResolvedValue(audioResponse());
+        const controller = new AbortController();
+
+        await createSpeech({ prompt: "hi" }, controller.signal);
+
+        expect(lastCall().options.signal).toBe(controller.signal);
+    });
+});
+
+describe("voices and audio request control", () => {
+    it("registers a voice sample as a data URL", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ id: "voice_1", name: "me" }));
+
+        const res = await createVoice({
+            audio: "data:audio/wav;base64,AAAA",
+            name: "me",
+            model: "pockettts",
+        });
+
+        const { url, body } = lastCall();
+        expect(url).toBe("/audio/voices");
+        expect(body).toEqual({
+            audio: "data:audio/wav;base64,AAAA",
+            name: "me",
+            model: "pockettts",
+        });
+        expect(res.id).toBe("voice_1");
+    });
+
+    it("lists voices for a model", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ data: [], default: "alba" }));
+
+        await getVoices("pockettts");
+
+        expect(lastCall().url).toBe("/audio/voices?model=pockettts");
+    });
+
+    it("lists voices without a model query when none is given", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ data: [] }));
+
+        await getVoices();
+
+        expect(lastCall().url).toBe("/audio/voices");
+    });
+
+    it("cancels and polls through the audio routes", async () => {
+        fetchMock.mockImplementation(async () => jsonResponse({}));
+
+        await cancelAudio("a b");
+        expect(lastCall().url).toBe("/audio/cancellations/a%20b");
+        expect(lastCall().options.method).toBe("POST");
+
+        await getAudioProgress("r1");
+        expect(lastCall().url).toBe("/audio/progress/r1");
     });
 });

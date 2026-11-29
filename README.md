@@ -7,6 +7,7 @@ OpenAI-compatible image generation service. Strictly prompt-in → image-out (no
 - `POST /images/generations` — text-to-image generation
 - `POST /images/edits` — image editing with input images plus a text prompt
 - `POST /videos/generations` — text- or keyframe-to-video with generated audio (MP4, served by URL)
+- `POST /audio/speech` — text-to-speech, mirroring OpenAI's `createSpeech` (raw audio bytes; also at `/v1/audio/speech`)
 - `GET /health` — health check
 
 ### `POST /images/generations`
@@ -85,12 +86,55 @@ carries a URL, not inline data:
 The web UI drives this too: picking a video model in the model list swaps in size and length
 controls and a first/last-frame tray (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md)).
 
+### `POST /audio/speech`
+
+Mirrors OpenAI's [`createSpeech`](https://platform.openai.com/docs/api-reference/audio/createSpeech): a JSON
+body in, the **audio itself** out (no JSON envelope), so the OpenAI SDK works by pointing `base_url` at
+`http://host:8100/v1`. Unknown fields are ignored.
+
+| Field            | Type             | Description                                                                              |
+| ---------------- | ---------------- | ---------------------------------------------------------------------------------------- |
+| `input`          | string           | Text to speak, max 4096 characters (required)                                            |
+| `model`          | string           | Audio backend, e.g. `pockettts` (optional when exactly one is configured)                |
+| `voice`          | string or object | Voice name or `{"id": name}`; defaults to the backend's configured voice. See `GET /audio/voices` |
+| `response_format`| string           | `mp3` (default), `opus`, `aac`, `flac`, `wav`, `pcm` (raw 16-bit LE mono)                |
+| `speed`          | float            | 0.25-4.0 (default 1.0); pitch is preserved                                               |
+| `seed`           | int              | Deterministic seed (extension)                                                           |
+| `request_id`     | string           | Lets you poll `GET /audio/progress/{id}` and cancel via `POST /audio/cancellations/{id}` (extension) |
+| `instructions`   | string           | Accepted and ignored                                                                     |
+| `stream_format`  | string           | Only `audio`; `sse` is rejected                                                          |
+
+The response `Content-Type` matches the format (`audio/mpeg`, `audio/opus`, `audio/aac`, `audio/flac`,
+`audio/wav`, `audio/pcm`). Nothing is stored server-side. `GET /audio/voices[?model=]` lists voices as
+`{"object": "list", "default": ..., "data": [{"id": ...}]}`.
+
+**Cloning a voice** (extension, shaped after OpenAI's custom voices): `POST /audio/voices` with
+`{"audio": "data:audio/wav;base64,...", "name": "me"}` (any common audio format; 1-30 s used, 5-30 s of clean speech
+works best) returns `{"id": "voice_...", "name": ...}`, and that id goes in `voice` (as a string or `{"id": ...}`).
+The id is a hash of the sample, so uploading the same clip again is instant and returns the same id. Cloned voices
+live in server memory only (the newest 16 are kept; unloading the model or restarting forgets them), so register right
+before use rather than storing the id. `GET /audio/voices` lists them with `"custom": true`. A request can only name
+a voice; it can never pass a file path or URL.
+
+The web UI drives all of this: pick a speech model and the form becomes text, voice, speed and format (no templates,
+images or sizing). Audio files dropped into the media bin become voices to clone, chosen from the voice list or dragged
+onto the voice field; a generated clip can be copied back into the bin from history to use as a sample. Audio backends are not listed by `GET /backends`
+unless asked (`?media=audio` or `?media=all`) and are rejected by the `/images/*` routes. `mp3`, `opus`, `aac`,
+`flac` and any `speed` other than 1 need `ffmpeg` on the server.
+
+```bash
+curl http://localhost:8100/audio/speech -H 'Content-Type: application/json' \
+  -d '{"input": "Hello from the media server.", "voice": "alba", "response_format": "mp3"}' -o hello.mp3
+```
+
 ## Backends
 
 Available backends (set via `model` field or `config.yml`):
 
 - `minimaxh3video` — **video** (served by `/videos/generations`): MiniMax-H3 text/keyframe-to-video with stereo audio, local Q4_K GGUF run through a stable-diffusion.cpp `sd-server` child process; needs ~16 GB of VRAM resident (about 19 GB in use at peak); community license restricts territory and hosted use (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md))
 - `minimaxh3flashvideo` — **video**: the few-step HyperFlow H3 Flash variant of the above (13.7B distilled FL2VA GGUF, 4/6/8-step preset chosen in config, default 6); ~1:33 vs ~1:54 for a 5 s 960x544 clip on an RTX 4090, ~17 GiB peak VRAM; same MiniMax H3 community license (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md#hyperflow-h3-flash-variant-minimaxh3flashvideo))
+
+- `pockettts` — **audio** (served by `/audio/speech`): Kyutai Pocket TTS, 100M parameters, CPU-only (never competes for VRAM, never evicts or is evicted by a GPU model), ~3x realtime, 24 kHz mono; eight built-in English voices plus optional cloned voices from `voices:` in config. Voice licences vary per voice (see the [voice catalogue](https://huggingface.co/kyutai/tts-voices))
 
 - `qwenimage21` (default) — Qwen-Image-2.1, GGUF 4-bit transformer + 4-bit text encoder, max 1024px (see [docs/QWENIMAGE21.md](docs/QWENIMAGE21.md))
 - `qwenimage21turbo` — Qwen-Image-2.1-Turbo, local Q4_K_S GGUF, eight-step sampling (see [docs/QWENIMAGE21-TURBO.md](docs/QWENIMAGE21-TURBO.md))

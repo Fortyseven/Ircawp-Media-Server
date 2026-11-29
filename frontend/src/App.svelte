@@ -5,11 +5,15 @@
     import History from "./components/History.svelte";
     import MediaBin from "./components/MediaBin.svelte";
     import {
+        cancelAudio,
         cancelImage,
         cancelVideo,
         createImage,
+        createSpeech,
         createVideo,
+        createVoice,
         fetchVideoBlob,
+        getAudioProgress,
         getBackends,
         getImageProgress,
         getVideoProgress,
@@ -25,6 +29,7 @@
     import { hasLegacyImages, migrateDraft } from "./lib/draft.js";
     import {
         initMediaBin,
+        importHistoryAudio,
         importHistoryImage,
         isReady,
     } from "./lib/media-bin.svelte.js";
@@ -43,17 +48,25 @@
     let progressTimer = null;
     let requestController = null;
     let activeRequestId = null;
-    // Which kind of generation is running: picks the progress/cancel routes
-    // and how progress is drawn.
+    // Which kind of generation is running ("image", "video" or "audio"): picks
+    // the progress/cancel routes and how progress is drawn.
     let activeKind = $state("image");
     let generationStartedAt = 0;
     let elapsedSeconds = $state(0);
     // A video's step bar only means something while denoising; every other
     // phase (prompt encoding, VAE decode, MP4 encode) is shown as
-    // indeterminate rather than parked at a misleading percentage.
+    // indeterminate rather than parked at a misleading percentage. Speech has
+    // no known length up front, so it is always indeterminate.
     const progressIndeterminate = $derived(
-        activeKind === "video" && progressPhase !== "denoising",
+        activeKind === "audio" ||
+            (activeKind === "video" && progressPhase !== "denoising"),
     );
+
+    const PROGRESS_ROUTES = {
+        image: { get: getImageProgress, cancel: cancelImage },
+        video: { get: getVideoProgress, cancel: cancelVideo },
+        audio: { get: getAudioProgress, cancel: cancelAudio },
+    };
     let promptFormRef = $state(null);
     // Gate the form on media-bin boot only when a legacy draft (raw data
     // URLs) needs migrating first — normal loads render immediately.
@@ -67,9 +80,12 @@
     async function pollProgress(requestId, kind) {
         elapsedSeconds = (Date.now() - generationStartedAt) / 1000;
         try {
-            const p = await (kind === "video"
-                ? getVideoProgress
-                : getImageProgress)(requestId);
+            const p = await PROGRESS_ROUTES[kind].get(requestId);
+            if (kind === "audio") {
+                // The server counts finished chunks (sentences) but not the total.
+                progressPhase = p.step > 0 ? `speaking · ${p.step} chunks` : "speaking";
+                return;
+            }
             progressPhase = typeof p.phase === "string" ? p.phase : "";
             if (kind === "video") {
                 progressPercent =
@@ -131,12 +147,68 @@
         error = "";
         generating = true;
         const isVideo = params.kind === "video";
-        activeKind = isVideo ? "video" : "image";
-        isRevising = !isVideo && params.rewritePrompt;
+        const isAudio = params.kind === "audio";
+        activeKind = isVideo ? "video" : isAudio ? "audio" : "image";
+        isRevising = !isVideo && !isAudio && params.rewritePrompt;
         const requestId = crypto.randomUUID();
         activeRequestId = requestId;
         requestController = new AbortController();
         try {
+            if (isAudio) {
+                // A cloned voice is registered first (the server dedupes by
+                // content, so a known clip costs nothing). It forgets voices on
+                // unload/restart, hence registering each time instead of caching.
+                let voice = params.voice;
+                if (params.voiceSample) {
+                    progressPhase = "encoding voice";
+                    elapsedSeconds = 0;
+                    generationStartedAt = Date.now();
+                    const timer = setInterval(() => {
+                        elapsedSeconds =
+                            (Date.now() - generationStartedAt) / 1000;
+                    }, 400);
+                    try {
+                        voice = (
+                            await createVoice(
+                                {
+                                    audio: params.voiceSample,
+                                    name: params.voiceName,
+                                    model: params.model,
+                                },
+                                requestController.signal,
+                            )
+                        ).id;
+                    } finally {
+                        clearInterval(timer);
+                    }
+                }
+                startProgressPolling(requestId, "audio");
+                const speech = await createSpeech(
+                    { ...params, voice, request_id: requestId },
+                    requestController.signal,
+                );
+                stopProgressPolling();
+                const record = {
+                    kind: "audio",
+                    prompt: params.prompt,
+                    model: params.model || defaultBackend,
+                    voice: params.voiceName,
+                    cloned: !!params.voiceSample,
+                    speed: params.speed,
+                    format: params.format,
+                    seed: params.seed,
+                    // The response is the audio itself, with no server timestamp.
+                    created: Math.floor(Date.now() / 1000),
+                    images: [],
+                    audio: { blob: speech.blob, mime: speech.mime },
+                };
+                await addGeneration(record);
+                results = record;
+                playCue("success");
+                await refreshHistory();
+                return;
+            }
+
             if (isVideo) {
                 startProgressPolling(requestId, "video");
                 const res = await createVideo(
@@ -236,7 +308,12 @@
 
     async function handleAbort() {
         const requestId = activeRequestId;
-        await (activeKind === "video" ? cancelVideo : cancelImage)(requestId);
+        try {
+            await PROGRESS_ROUTES[activeKind].cancel(requestId);
+        } catch {
+            // Not registered server-side yet (or already finished): aborting
+            // the request below is the cancellation.
+        }
         requestController?.abort();
     }
 
@@ -268,6 +345,16 @@
     // clearing history must not lose bin entries). The user then drags bin
     // frames into the editing section.
     function handleCopyToBin(item) {
+        if (item.kind === "audio") {
+            if (item.audio?.blob) {
+                const ext = item.format ?? "audio";
+                importHistoryAudio(
+                    item.audio.blob,
+                    `${item.model}-${item.voice ?? "voice"}-${item.created}.${ext}`,
+                );
+            }
+            return;
+        }
         for (const image of item.images ?? []) {
             if (image.b64_json) importHistoryImage(image.b64_json);
         }
@@ -340,7 +427,11 @@
                             aria-hidden="true"
                         ></div>
                         <p class="mono">
-                            {isRevising ? "revising…" : "developing…"}
+                            {isRevising
+                                ? "revising…"
+                                : activeKind === "audio"
+                                  ? "speaking…"
+                                  : "developing…"}
                         </p>
                         {#if !isRevising}
                             <div
@@ -349,7 +440,9 @@
                                 role="progressbar"
                                 aria-label={activeKind === "video"
                                     ? "video generation progress"
-                                    : "generation progress"}
+                                    : activeKind === "audio"
+                                      ? "speech generation progress"
+                                      : "generation progress"}
                                 aria-valuenow={progressIndeterminate
                                     ? undefined
                                     : progressPercent}

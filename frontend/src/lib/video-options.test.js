@@ -79,7 +79,14 @@ describe("splitBackends", () => {
         qwenimage21: { media: "image" },
         flux3klein: {},
         minimaxh3video: { media: "video" },
+        pockettts: { media: "audio" },
     };
+
+    it("sorts audio backends into their own group", () => {
+        expect(
+            splitBackends(["pockettts", "qwenimage21"], capabilities),
+        ).toEqual({ image: ["qwenimage21"], video: [], audio: ["pockettts"] });
+    });
 
     it("separates video backends from image backends, keeping order", () => {
         const out = splitBackends(
@@ -89,6 +96,7 @@ describe("splitBackends", () => {
         expect(out).toEqual({
             image: ["qwenimage21", "flux3klein"],
             video: ["minimaxh3video"],
+            audio: [],
         });
     });
 
@@ -96,6 +104,7 @@ describe("splitBackends", () => {
         expect(splitBackends(["mystery"], {})).toEqual({
             image: ["mystery"],
             video: [],
+            audio: [],
         });
     });
 });

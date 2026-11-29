@@ -1,7 +1,11 @@
 <script>
+    import AudioThumb from "./AudioThumb.svelte";
+
     // Shared frame chrome for the media bin grid and the history filmstrip:
     // image + label, optional view button, optional "in queue" badge, delete
     // control, and a slot for corner extras (history's prompt-options menu).
+    // `audioSrc` swaps the image for a play tile (static frames only: a play
+    // button cannot nest inside the view button).
     let {
         src,
         label,
@@ -12,6 +16,10 @@
         draggable = false,
         // Marks a video entry (the poster gets a play mark).
         video = false,
+        // Marks an audio entry (the label gets a note mark).
+        audioMark = false,
+        // Data URL of an audio clip, rendered as a play tile instead of an image.
+        audioSrc = null,
         badge = null,
         onview = null,
         ondragstart = null,
@@ -25,6 +33,7 @@
     class="frame"
     class:active
     class:video
+    class:audio={audioMark}
     {draggable}
     {ondragstart}
 >
@@ -49,11 +58,18 @@
             class="frame-view frame-static"
             {title}
         >
-            <img
-                {src}
-                alt={alt ?? label}
-                loading="lazy"
-            />
+            {#if audioSrc}
+                <AudioThumb
+                    src={audioSrc}
+                    {label}
+                />
+            {:else}
+                <img
+                    {src}
+                    alt={alt ?? label}
+                    loading="lazy"
+                />
+            {/if}
             {#if showLabel}
                 <span class="frame-label mono">{label}</span>
             {/if}

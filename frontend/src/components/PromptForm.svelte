@@ -4,6 +4,7 @@
     import {
         getEntries,
         has,
+        isAudioEntry,
         isReady,
         readImageFiles,
         resolve,
@@ -35,7 +36,18 @@
         lengthSummary,
         splitBackends,
     } from "../lib/video-options.js";
-    import { promptFromImages, unloadBackends } from "../lib/api.js";
+    import {
+        DEFAULT_SPEECH_FORMAT,
+        DEFAULT_SPEED,
+        MAX_SPEECH_CHARS,
+        MAX_SPEED,
+        MIN_SPEED,
+        SPEECH_FORMATS,
+        binVoice,
+        isValidSpeed,
+        parseVoiceChoice,
+    } from "../lib/audio-options.js";
+    import { getVoices, promptFromImages, unloadBackends } from "../lib/api.js";
     import { loadDraft, saveDraft } from "../lib/draft.js";
 
     let {
@@ -78,6 +90,17 @@
         templateName = "";
     }
     let model = $state(initialDraftSettings.model ?? "");
+    // Speech-mode settings (an audio model is selected). The voice is a built-in
+    // name or "bin:<id>" for a media-bin clip that gets cloned; see audio-options.
+    let voiceChoice = $state(initialDraftSettings.voiceChoice ?? "");
+    let speechSpeed = $state(initialDraftSettings.speechSpeed ?? DEFAULT_SPEED);
+    let speechFormat = $state(
+        initialDraftSettings.speechFormat ?? DEFAULT_SPEECH_FORMAT,
+    );
+    let voiceList = $state([]); // built-in voice names the server offers
+    let serverDefaultVoice = $state("");
+    let voiceNote = $state("");
+    let voiceDragging = $state(false);
     // Video-mode settings (a video model is selected): preset canvas size (or
     // match source, with its own longest edge) and clip length; image mode
     // keeps using aspect + output edge.
@@ -117,6 +140,7 @@
     let promptDragging = $state(false);
 
     const BIN_TYPE = "application/x-ircawp-bin";
+    const BIN_AUDIO_TYPE = "application/x-ircawp-bin-audio";
 
     const aspectRatioGroups = $derived(getAspectRatioGroups(images.length > 0));
     // Per-model knobs, advertised by the server via /backends. Unknown
@@ -125,6 +149,8 @@
     // A video model reshapes the form: size/length instead of aspect/output
     // edge, first/last-frame keyframes instead of editing images.
     const isVideo = $derived(activeCaps.media === "video");
+    // Speech has no images, size or templates: the prompt is the text to speak.
+    const isAudio = $derived(activeCaps.media === "audio");
     const backendGroups = $derived(splitBackends(backends, capabilities));
     const MAX_KEYFRAMES = 2;
     const keyframes = $derived(images.slice(0, MAX_KEYFRAMES));
@@ -144,6 +170,28 @@
                 Number(videoOutputSize) >= MIN_VIDEO_OUTPUT_SIZE &&
                 Number(videoOutputSize) <= MAX_VIDEO_OUTPUT_SIZE),
     );
+    const audioEntries = $derived(getEntries().filter(isAudioEntry));
+    // What the voice field resolves to. A clip deleted from the bin, or a
+    // built-in the server no longer offers, falls back to the default voice.
+    const voiceTarget = $derived.by(() => {
+        const parsed = parseVoiceChoice(voiceChoice);
+        if (parsed.binId) {
+            const entry = audioEntries.find((e) => e.id === parsed.binId);
+            if (entry) return { kind: "bin", entry };
+        }
+        const known =
+            parsed.name &&
+            (voiceList.length === 0 || voiceList.includes(parsed.name));
+        return { kind: "builtin", name: known ? parsed.name : "" };
+    });
+    const voiceSelectValue = $derived(
+        voiceTarget.kind === "bin"
+            ? binVoice(voiceTarget.entry.id)
+            : voiceTarget.name,
+    );
+    const textLength = $derived(prompt.trim().length);
+    const textValid = $derived(textLength <= MAX_SPEECH_CHARS);
+    const speedValid = $derived(isValidSpeed(speechSpeed));
     const supportsCfg = $derived(activeCaps.cfg === true);
     const cfgExperimental = $derived(activeCaps.cfg_experimental === true);
     const supportsSeed = $derived(activeCaps.seed === true);
@@ -169,13 +217,16 @@
     // The prompt actually sent: template body with the box text spliced into
     // {prompt} when present, the body alone otherwise, raw box text for none.
     const finalPrompt = $derived(
-        activeTemplate ? applyTemplate(activeTemplate, prompt) : prompt.trim(),
+        activeTemplate && !isAudio
+            ? applyTemplate(activeTemplate, prompt)
+            : prompt.trim(),
     );
     const canSubmit = $derived(
         !generating &&
             !prompting &&
             finalPrompt.trim() !== "" &&
-            (!isVideo || (secondsValid && outputValid)),
+            (!isVideo || (secondsValid && outputValid)) &&
+            (!isAudio || (textValid && speedValid)),
     );
 
     $effect(() => {
@@ -198,6 +249,9 @@
             images,
             settings: {
                 model,
+                voiceChoice,
+                speechSpeed,
+                speechFormat,
                 videoSize,
                 videoOutputSize,
                 videoSeconds,
@@ -232,6 +286,48 @@
         }
     });
 
+    // Which voices the selected speech model offers (loads the model, which is
+    // quick: it runs on the CPU).
+    $effect(() => {
+        if (!isAudio) return;
+        const target = model || defaultBackend;
+        let stale = false;
+        voiceNote = "";
+        getVoices(target)
+            .then((res) => {
+                if (stale) return;
+                voiceList = (res.data ?? [])
+                    .filter((v) => !v.custom)
+                    .map((v) => v.id);
+                serverDefaultVoice = res.default ?? "";
+            })
+            .catch((e) => {
+                if (!stale) voiceNote = `voice list: ${e.message}`;
+            });
+        return () => {
+            stale = true;
+        };
+    });
+
+    function isAudioDrag(event) {
+        return !!event.dataTransfer?.types?.includes(BIN_AUDIO_TYPE);
+    }
+
+    // A media-bin clip dropped on the voice field becomes the voice to clone.
+    function handleVoiceDrop(event) {
+        if (!isAudioDrag(event)) return;
+        event.preventDefault();
+        voiceDragging = false;
+        try {
+            const ids = JSON.parse(event.dataTransfer.getData(BIN_AUDIO_TYPE));
+            if (Array.isArray(ids) && typeof ids[0] === "string") {
+                voiceChoice = binVoice(ids[0]);
+            }
+        } catch {
+            // malformed payload: keep the current voice
+        }
+    }
+
     function handleTemplatesChange(list) {
         templates = list;
         if (templateName && !list.some((t) => t.name === templateName)) {
@@ -265,6 +361,7 @@
 
     // dragover can't read payloads, only their types.
     function isImageDrag(event) {
+        if (isAudio) return false;
         const types = event.dataTransfer?.types;
         return !!types && (types.includes(BIN_TYPE) || types.includes("Files"));
     }
@@ -323,6 +420,30 @@
     function submit() {
         if (!canSubmit) return;
         const hasSeed = seed != null && seed !== "";
+        if (isAudio) {
+            const target = voiceTarget;
+            const cloned = target.kind === "bin";
+            ongenerate({
+                kind: "audio",
+                prompt: finalPrompt,
+                model: model || undefined,
+                // Built-in voices go by name; a clone sends its sample, which
+                // the app registers with the server just before speaking.
+                voice: !cloned && target.name ? target.name : undefined,
+                voiceSample: cloned ? target.entry.dataUrl : undefined,
+                voiceName: cloned
+                    ? (target.entry.name ?? "voice clip")
+                    : target.name || serverDefaultVoice || undefined,
+                speed: Number(speechSpeed),
+                format: speechFormat,
+                seed: supportsSeed
+                    ? hasSeed
+                        ? seed
+                        : randomSeed()
+                    : undefined,
+            });
+            return;
+        }
         if (isVideo) {
             // Only what the video API takes: no n, aspect, rewrite or resize
             // options. Match source sends the longest edge instead of a size.
@@ -414,6 +535,7 @@
         submit();
     }}
 >
+    {#if !isAudio}
     <div class="template-pick">
         <label class="field">
             <span class="label mono">template</span>
@@ -448,18 +570,21 @@
             manage
         </button>
     </div>
+    {/if}
 
     <label class="field">
-        <span class="label mono">prompt</span>
+        <span class="label mono">{isAudio ? "text" : "prompt"}</span>
         <textarea
             class:drop-target={promptDragging}
             bind:value={prompt}
             rows="4"
             placeholder={prompting
                 ? "describing image…"
-                : isVideo
-                  ? "Describe the scene, the motion, and the sound you want to hear…"
-                  : "Place prompt here... (drop an image to generate a prompt from it)"}
+                : isAudio
+                  ? "Text to speak…"
+                  : isVideo
+                    ? "Describe the scene, the motion, and the sound you want to hear…"
+                    : "Place prompt here... (drop an image to generate a prompt from it)"}
             disabled={generating || prompting}
             ondragover={(e) => {
                 if (isImageDrag(e)) {
@@ -469,7 +594,15 @@
             }}
             ondragleave={() => (promptDragging = false)}
             ondrop={handlePromptDrop}></textarea>
-        {#if activeTemplate}
+        {#if isAudio}
+            <span
+                class="hint mono"
+                class:error-note={!textValid}
+            >
+                {textLength} / {MAX_SPEECH_CHARS}
+            </span>
+        {/if}
+        {#if activeTemplate && !isAudio}
             <p
                 class="final-prompt mono"
                 title={finalPrompt}
@@ -499,29 +632,101 @@
             ? "developing…"
             : prompting
               ? "Describing..."
-              : isVideo
-                ? keyframes.length
-                    ? "animate"
-                    : "generate video"
-                : images.length
-                  ? "edit"
-                  : "generate"}
+              : isAudio
+                ? "speak"
+                : isVideo
+                  ? keyframes.length
+                      ? "animate"
+                      : "generate video"
+                  : images.length
+                    ? "edit"
+                    : "generate"}
     </button>
 
-    <EditingImages
-        bind:images
-        onbinids={addBinIds}
-        labels={isVideo ? ["first frame", "last frame"] : []}
-        dropHint={isVideo
-            ? "drop up to two keyframes here from the media bin (first, last)"
-            : undefined}
-    />
-    {#if isVideo && images.length > MAX_KEYFRAMES}
-        <p class="hint mono">
-            only the first two images are used (first and last frame)
-        </p>
+    {#if isAudio}
+        <div class="field voice-field">
+            <span class="label mono">voice</span>
+            <div
+                class="voice-pick"
+                class:drop-target={voiceDragging}
+                role="group"
+                aria-label="Voice"
+                ondragover={(e) => {
+                    if (isAudioDrag(e)) {
+                        e.preventDefault();
+                        voiceDragging = true;
+                    }
+                }}
+                ondragleave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget))
+                        voiceDragging = false;
+                }}
+                ondrop={handleVoiceDrop}
+            >
+                <select
+                    value={voiceSelectValue}
+                    onchange={(e) => (voiceChoice = e.currentTarget.value)}
+                    disabled={generating}
+                    aria-label="Voice"
+                >
+                    <option value=""
+                        >default{serverDefaultVoice
+                            ? ` (${serverDefaultVoice})`
+                            : ""}</option
+                    >
+                    {#if voiceList.length}
+                        <optgroup label="built-in">
+                            {#each voiceList as voice}
+                                <option value={voice}>{voice}</option>
+                            {/each}
+                        </optgroup>
+                    {/if}
+                    {#if audioEntries.length}
+                        <optgroup label="clone from media bin">
+                            {#each audioEntries as entry, i}
+                                <option value={binVoice(entry.id)}
+                                    >{entry.name ??
+                                        `clip ${audioEntries.length - i}`}</option
+                                >
+                            {/each}
+                        </optgroup>
+                    {/if}
+                </select>
+            </div>
+            <span class="hint mono">
+                {#if voiceTarget.kind === "bin"}
+                    cloning “{voiceTarget.entry.name ?? "voice clip"}” · 5–30 s
+                    of clean speech works best
+                {:else if audioEntries.length === 0}
+                    drop an audio clip into the media bin to clone its voice
+                {:else}
+                    drag a clip from the media bin here to clone its voice
+                {/if}
+            </span>
+            {#if voiceNote}
+                <span
+                    class="hint mono error-note"
+                    role="alert">{voiceNote}</span
+                >
+            {/if}
+        </div>
+    {:else}
+        <EditingImages
+            bind:images
+            onbinids={addBinIds}
+            labels={isVideo ? ["first frame", "last frame"] : []}
+            dropHint={isVideo
+                ? "drop up to two keyframes here from the media bin (first, last)"
+                : undefined}
+        />
+        {#if isVideo && images.length > MAX_KEYFRAMES}
+            <p class="hint mono">
+                only the first two images are used (first and last frame)
+            </p>
+        {/if}
     {/if}
 
+    {#if !isAudio}
     <div class="rewrite-row">
         {#if !isVideo}
             <label class="rewrite-toggle">
@@ -554,6 +759,7 @@
             </label>
         {/if}
     </div>
+    {/if}
 
     {#if promptNote}
         <span
@@ -573,17 +779,26 @@
                     disabled={generating}
                 >
                     <option value="">default ({defaultBackend || "…"})</option>
-                    {#if backendGroups.video.length}
+                    {#if backendGroups.video.length || backendGroups.audio.length}
                         <optgroup label="image">
                             {#each backendGroups.image as b}
                                 <option value={b}>{b}</option>
                             {/each}
                         </optgroup>
-                        <optgroup label="video">
-                            {#each backendGroups.video as b}
-                                <option value={b}>{b}</option>
-                            {/each}
-                        </optgroup>
+                        {#if backendGroups.video.length}
+                            <optgroup label="video">
+                                {#each backendGroups.video as b}
+                                    <option value={b}>{b}</option>
+                                {/each}
+                            </optgroup>
+                        {/if}
+                        {#if backendGroups.audio.length}
+                            <optgroup label="speech">
+                                {#each backendGroups.audio as b}
+                                    <option value={b}>{b}</option>
+                                {/each}
+                            </optgroup>
+                        {/if}
                     {:else}
                         {#each backends as b}
                             <option value={b}>{b}</option>
@@ -605,7 +820,7 @@
             {/if}
         </div>
 
-        {#if !isVideo}
+        {#if !isVideo && !isAudio}
             <label class="field">
                 <span class="label mono">images</span>
                 <select
@@ -622,7 +837,38 @@
     </div>
 
     <div class="row">
-        {#if isVideo}
+        {#if isAudio}
+            <label class="field">
+                <span class="label mono">speed</span>
+                <input
+                    type="number"
+                    bind:value={speechSpeed}
+                    min={MIN_SPEED}
+                    max={MAX_SPEED}
+                    step="0.05"
+                    class:invalid={!speedValid}
+                    aria-invalid={!speedValid}
+                    disabled={generating}
+                />
+                <span class="hint mono">
+                    {speedValid
+                        ? "pitch is kept"
+                        : `${MIN_SPEED} to ${MAX_SPEED}×`}
+                </span>
+            </label>
+
+            <label class="field">
+                <span class="label mono">format</span>
+                <select
+                    bind:value={speechFormat}
+                    disabled={generating}
+                >
+                    {#each SPEECH_FORMATS as option}
+                        <option value={option.value}>{option.label}</option>
+                    {/each}
+                </select>
+            </label>
+        {:else if isVideo}
             <label class="field">
                 <span class="label mono">size</span>
                 <select
@@ -769,7 +1015,13 @@
         {/if}
     </div>
 
-    {#if isVideo}
+    {#if isAudio}
+        <p class="hint mono">
+            speech runs on the CPU, next to whatever model is loaded · esc
+            stops it between sentences · a cloned voice is encoded on first
+            use
+        </p>
+    {:else if isVideo}
         <p class="hint mono">
             video takes minutes · esc stops it at the next step · the model
             keeps most of the GPU's memory until you unload it

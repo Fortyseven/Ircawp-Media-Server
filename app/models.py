@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal, Optional, Union
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -267,6 +267,87 @@ class VideoGenerationRequest(BaseModel):
         if self.frames is not None and self.seconds is not None:
             raise ValueError("give either `frames` or `seconds`, not both")
         return self
+
+
+SpeechFormat = Literal["mp3", "opus", "aac", "flac", "wav", "pcm"]
+
+
+class SpeechVoice(BaseModel):
+    """The `{"id": ...}` voice form of the OpenAI speech API."""
+
+    id: str = Field(..., min_length=1)
+
+
+class SpeechRequest(BaseModel):
+    """Request body for POST /audio/speech (mirrors OpenAI's createSpeech).
+
+    Unknown fields are ignored, so clients written for OpenAI work unchanged.
+    """
+
+    model: Optional[str] = Field(
+        None,
+        description="Audio backend to use (e.g. 'pockettts'). Optional when "
+        "exactly one audio backend is configured.",
+    )
+    input: str = Field(
+        ...,
+        min_length=1,
+        max_length=4096,
+        description="The text to generate audio for (max 4096 characters).",
+    )
+    voice: Optional[Union[str, SpeechVoice]] = Field(
+        None,
+        description="Voice name, or {'id': name}. Defaults to the backend's "
+        "configured voice. See GET /audio/voices.",
+    )
+    response_format: SpeechFormat = Field(
+        "mp3", description="mp3, opus, aac, flac, wav or pcm (raw 16-bit LE mono)."
+    )
+    speed: float = Field(
+        1.0, ge=0.25, le=4.0, description="Playback speed; pitch is preserved."
+    )
+    instructions: Optional[str] = Field(
+        None, max_length=4096, description="Accepted for compatibility; ignored."
+    )
+    stream_format: Optional[Literal["audio", "sse"]] = Field(
+        None, description="Only 'audio' (the default) is supported."
+    )
+    request_id: Optional[str] = Field(
+        None, description="Optional identifier used to cancel this request."
+    )
+    seed: Optional[int] = Field(
+        None,
+        ge=0,
+        le=4294967295,
+        description="Optional deterministic generation seed.",
+    )
+    user: Optional[str] = Field(None, description="End-user identifier (ignored).")
+    verbose: Optional[bool] = Field(
+        False,
+        description="If true, include the input text in server logs. Default: false (privacy-first).",
+    )
+
+    @property
+    def voice_id(self) -> Optional[str]:
+        voice = self.voice.id if isinstance(self.voice, SpeechVoice) else self.voice
+        return voice.strip() or None if voice else None
+
+
+class VoiceCreateRequest(BaseModel):
+    """Request body for POST /audio/voices: clone a voice from an audio sample."""
+
+    audio: str = Field(
+        ...,
+        min_length=1,
+        description="The sample as a base64 data URL (any common audio format, "
+        "5-30 s of clean speech works best).",
+    )
+    name: Optional[str] = Field(
+        None, max_length=64, description="Display name for the voice."
+    )
+    model: Optional[str] = Field(
+        None, description="Audio backend to add the voice to."
+    )
 
 
 class PromptRewriteRequest(BaseModel):
