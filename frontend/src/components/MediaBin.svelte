@@ -1,5 +1,6 @@
 <script>
     import MediaFrame from "./MediaFrame.svelte";
+    import KindFilter from "./KindFilter.svelte";
     import { extractImageFiles } from "../lib/clipboard-images.js";
     import { createSelection } from "../lib/selection.js";
     import {
@@ -139,27 +140,12 @@
                     : `${visible.length} of ${entries.length}`}
             </h2>
             {#if entries.length}
-                <div
-                    class="bin-filters"
-                    role="group"
-                    aria-label="Filter media"
-                >
-                    {#each FILTERS as kind}
-                        <button
-                            type="button"
-                            class="bin-filter mono"
-                            class:active={activeFilter === kind}
-                            aria-pressed={activeFilter === kind}
-                            disabled={counts[kind] === 0}
-                            title={counts[kind] === 0
-                                ? `no ${kind} in the bin`
-                                : `${counts[kind]} ${kind}`}
-                            onclick={() => (filter = kind)}
-                        >
-                            {kind}
-                        </button>
-                    {/each}
-                </div>
+                <KindFilter
+                    kinds={FILTERS}
+                    {counts}
+                    active={activeFilter}
+                    onselect={(kind) => (filter = kind)}
+                />
             {/if}
         </div>
         {#if entries.length}

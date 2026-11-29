@@ -1,5 +1,6 @@
 <script>
     import MediaFrame from "./MediaFrame.svelte";
+    import KindFilter from "./KindFilter.svelte";
     import { POSTER_PLACEHOLDER } from "../lib/video.js";
     import { AUDIO_PLACEHOLDER } from "../lib/audio-options.js";
     import { createSelection } from "../lib/selection.js";
@@ -64,12 +65,43 @@
         return item.model + (item.images.length > 1 ? ` ×${item.images.length}` : "");
     }
 
+    // Same all / image / video / audio filter as the media bin. Upscales are
+    // pictures. Filtering only changes what is shown; arrows, selection and
+    // "clear" all act on the shown entries.
+    const FILTERS = ["all", "image", "video", "audio"];
+    const kindOf = (item) =>
+        item.kind === "video" || item.kind === "audio" ? item.kind : "image";
+    let filter = $state("all");
+    const counts = $derived({
+        all: items.length,
+        image: items.filter((i) => kindOf(i) === "image").length,
+        video: items.filter((i) => kindOf(i) === "video").length,
+        audio: items.filter((i) => kindOf(i) === "audio").length,
+    });
+    // A filter whose last entry was deleted falls back to showing everything.
+    const activeFilter = $derived(counts[filter] > 0 ? filter : "all");
+    const visible = $derived(
+        activeFilter === "all"
+            ? items
+            : items.filter((i) => kindOf(i) === activeFilter),
+    );
+
     // Ctrl+click toggles frames, Ctrl+Shift+click selects a range, and the
     // header offers to delete the lot. A plain click views and deselects.
     const selection = createSelection();
-    const itemIds = $derived(items.map((i) => i.id));
+    const itemIds = $derived(visible.map((i) => i.id));
 
     $effect(() => selection.prune(itemIds));
+
+    // "clear" acts on what is shown: everything, or just the filtered kind.
+    async function clearVisible() {
+        if (activeFilter === "all") {
+            onclear();
+            return;
+        }
+        selection.clear();
+        await ondeletemany(visible.map((i) => i.id));
+    }
 
     async function deleteSelected() {
         const ids = selection.ids;
@@ -87,7 +119,7 @@
 
     function handleArrowKey(event) {
         const step = ARROW_STEP[event.key];
-        if (!step || !items.length) return;
+        if (!step || !visible.length) return;
         if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
         if (
             event.target instanceof Element &&
@@ -98,17 +130,17 @@
             return;
         }
 
-        const current = items.findIndex((i) => i.id === activeId);
+        const current = visible.findIndex((i) => i.id === activeId);
         const next =
             current === -1
                 ? 0
-                : Math.min(Math.max(current + step, 0), items.length - 1);
+                : Math.min(Math.max(current + step, 0), visible.length - 1);
 
         event.preventDefault();
         if (next === current) return;
         selection.clear();
         closeMenu();
-        onview(items[next]);
+        onview(visible[next]);
     }
 
     // Keep the viewed entry on screen as the arrows walk through a strip that
@@ -149,7 +181,20 @@
 {#if items.length}
     <section class="history">
         <div class="history-head">
-            <h2 class="mono">history · {items.length}</h2>
+            <div class="history-title">
+                <h2 class="mono">
+                    history · {activeFilter === "all"
+                        ? items.length
+                        : `${visible.length} of ${items.length}`}
+                </h2>
+                <KindFilter
+                    kinds={FILTERS}
+                    {counts}
+                    active={activeFilter}
+                    label="history"
+                    onselect={(kind) => (filter = kind)}
+                />
+            </div>
             <div class="head-actions">
                 {#if selection.size}
                     <button
@@ -165,7 +210,7 @@
                 {/if}
                 <button
                     class="ghost mono"
-                    onclick={onclear}>clear all</button
+                    onclick={clearVisible}>clear {activeFilter}</button
                 >
             </div>
         </div>
@@ -176,7 +221,7 @@
             onscroll={closeMenu}
         >
             <div class="strip-track">
-                {#each items as item (item.id)}
+                {#each visible as item (item.id)}
                     <MediaFrame
                         src={frameSource(item)}
                         label={frameLabel(item)}
