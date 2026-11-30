@@ -200,6 +200,7 @@
                         ? (entry.name ?? "voice clip")
                         : entry.mime.split("/").pop()}
                     showLabel={audio}
+                    showDimensions={!audio}
                     title={audio
                         ? "drag onto the voice field to speak in this voice"
                         : "drag into editing images, or onto the prompt to describe it"}

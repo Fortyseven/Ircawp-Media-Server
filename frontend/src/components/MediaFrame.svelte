@@ -10,6 +10,8 @@
         src,
         label,
         showLabel = true,
+        // Add the picture's pixel size to the hover tooltip once it has loaded.
+        showDimensions = false,
         alt = undefined,
         title = undefined,
         active = false,
@@ -32,6 +34,21 @@
         deleteDisabled = false,
         deleteTitle = undefined,
     } = $props();
+
+    // Read from the image itself once the browser has decoded it.
+    let size = $state(null);
+
+    function saveSize(event) {
+        const { naturalWidth, naturalHeight } = event.currentTarget;
+        size = naturalWidth && naturalHeight ? `${naturalWidth}×${naturalHeight}` : null;
+    }
+
+    // Native tooltip: the caller's text, then the size on its own line.
+    const tooltip = $derived(
+        showDimensions && size
+            ? [title, `Size: ${size}`].filter(Boolean).join("\n")
+            : title,
+    );
 </script>
 
 <!-- Capture phase, so a modifier-click selects without also viewing,
@@ -58,12 +75,13 @@
             type="button"
             class="frame-view"
             onclick={onview}
-            {title}
+            title={tooltip}
         >
             <img
                 {src}
                 alt={alt ?? label}
                 loading="lazy"
+                onload={saveSize}
             />
             {#if showLabel}
                 <span class="frame-label mono">{label}</span>
@@ -72,7 +90,7 @@
     {:else}
         <div
             class="frame-view frame-static"
-            {title}
+            title={tooltip}
         >
             {#if audioSrc}
                 <AudioThumb
@@ -84,6 +102,7 @@
                     {src}
                     alt={alt ?? label}
                     loading="lazy"
+                onload={saveSize}
                 />
             {/if}
             {#if showLabel}

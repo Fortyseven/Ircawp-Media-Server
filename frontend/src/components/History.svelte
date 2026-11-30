@@ -226,6 +226,7 @@
                         src={frameSource(item)}
                         label={frameLabel(item)}
                         alt={item.prompt}
+                        showDimensions={kindOf(item) === "image"}
                         title={itemTooltip(item)}
                         active={item.id === activeId}
                         selected={selection.has(item.id)}
