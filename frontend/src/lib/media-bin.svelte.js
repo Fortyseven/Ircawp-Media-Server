@@ -1,4 +1,5 @@
 import { openDB, MEDIA_BIN_STORE } from "./db.js";
+import { cropDataUrl } from "./crop.js";
 
 // ── media bin ─────────────────────────────────────────────────
 // Single source of truth for media blobs. Tray entries are pointers
@@ -263,6 +264,31 @@ export async function clear(excludeIds = new Set()) {
 // Missing ids (deleted before resolution) are skipped.
 export function resolve(ids) {
     return ids.map((id) => byId.get(id)?.dataUrl).filter(Boolean);
+}
+
+// Resolve tray items ({binId, crop?}) to data URLs at the API edge. A
+// normalized crop on an image entry is applied here — the bin itself
+// always keeps the full image, so the crop is staging state, not media
+// state. Missing ids (deleted before resolution) are skipped.
+export async function resolveTrayImages(items) {
+    const urls = [];
+    for (const item of items ?? []) {
+        const entry = byId.get(item?.binId);
+        if (!entry) continue;
+        if (item.crop && entry.mime.startsWith("image/")) {
+            try {
+                urls.push(await cropDataUrl(entry.dataUrl, item.crop));
+            } catch (e) {
+                // A decode failure must not block generation: send the
+                // full image and let the backend judge it.
+                console.warn("media bin: crop failed, sending full image", e);
+                urls.push(entry.dataUrl);
+            }
+        } else {
+            urls.push(entry.dataUrl);
+        }
+    }
+    return urls;
 }
 
 // Tray registry: the editing tray publishes its current bin ids so the

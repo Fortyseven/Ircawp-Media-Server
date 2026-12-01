@@ -38,10 +38,18 @@ vi.mock("./lib/media-bin.svelte.js", () => ({
     importHistoryImage: vi.fn(),
     importHistoryAudio: vi.fn(),
     isAudioEntry: (entry) => entry?.mime?.startsWith("audio/"),
+    entryKind: (entry) => {
+        const type = entry?.mime ?? "";
+        if (type.startsWith("audio/")) return "audio";
+        if (type.startsWith("video/")) return "video";
+        return "image";
+    },
     initMediaBin: async () => {},
     isReady: () => true,
     readImageFiles: async () => [],
     resolve: (ids) => ids.map((id) => `data:test/${id}`),
+    resolveTrayImages: async (items) =>
+        (items ?? []).map((i) => `data:test/${i.binId}`),
     setTrayIds: () => {},
 }));
 vi.mock("./lib/sounds.js", () => ({ playCue: vi.fn() }));

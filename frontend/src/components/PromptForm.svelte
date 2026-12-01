@@ -9,8 +9,10 @@
         isReady,
         readImageFiles,
         resolve,
+        resolveTrayImages,
         setTrayIds,
     } from "../lib/media-bin.svelte.js";
+    import { sanitizeCrop } from "../lib/crop.js";
     import TemplateCombobox from "./TemplateCombobox.svelte";
     import PromptTemplates from "./PromptTemplates.svelte";
     import {
@@ -76,11 +78,18 @@
     // copies. Legacy drafts stored raw data URLs; those are dropped here —
     // App migrates them into the bin and rewrites the draft before this
     // form mounts when such a draft is present.
-    const initialImages = Array.isArray(initialDraft.images)
-        ? initialDraft.images.filter(
-              (i) => i && typeof i === "object" && typeof i.binId === "string",
-          )
-        : [];
+    // A crop rides on the tray item (staging state); it round-trips through
+    // the draft store, so validate it once on load — a corrupt one is simply
+    // dropped and the image stays usable at full size.
+    const initialImages = (Array.isArray(initialDraft.images)
+        ? initialDraft.images
+        : []
+    )
+        .filter((i) => i && typeof i === "object" && typeof i.binId === "string")
+        .map((i) => {
+            const crop = sanitizeCrop(i.crop);
+            return crop ? { binId: i.binId, crop } : { binId: i.binId };
+        });
 
     let prompt = $state(initialDraft.prompt ?? "");
     // The toggle only controls whether the box is shown (and sent); the text
@@ -184,18 +193,39 @@
         creativityPicked ? Number(upscaleCreativity) : upscale.defaultCreativity,
     );
     const upscaleSource = $derived(images[0] ?? null);
+    // A crop shrinks the source before it reaches the server, so the
+    // output-size preview and limit warning use the cropped size.
+    const upscaleSourceCrop = $derived(upscaleSource?.crop ?? null);
+    const effectiveSourceSize = $derived(
+        sourceSize
+            ? {
+                  width: Math.max(
+                      1,
+                      Math.round(sourceSize.width * (upscaleSourceCrop?.w ?? 1)),
+                  ),
+                  height: Math.max(
+                      1,
+                      Math.round(sourceSize.height * (upscaleSourceCrop?.h ?? 1)),
+                  ),
+              }
+            : null,
+    );
     const upscaleTooLarge = $derived(
-        !!sourceSize &&
+        !!effectiveSourceSize &&
             exceedsLimit(
-                sourceSize.width,
-                sourceSize.height,
+                effectiveSourceSize.width,
+                effectiveSourceSize.height,
                 effectiveFactor,
                 upscale.maxOutputEdge,
             ),
     );
     const upscaleOutput = $derived(
-        sourceSize
-            ? outputDimensions(sourceSize.width, sourceSize.height, effectiveFactor)
+        effectiveSourceSize
+            ? outputDimensions(
+                  effectiveSourceSize.width,
+                  effectiveSourceSize.height,
+                  effectiveFactor,
+              )
             : null,
     );
     const MAX_KEYFRAMES = 2;
@@ -489,8 +519,21 @@
         return crypto.getRandomValues(new Uint32Array(1))[0];
     }
 
-    function submit() {
-        if (!canSubmit) return;
+    // Async because a cropped source is re-encoded through a canvas before
+    // it is sent; `submitting` keeps a slow encode from double-firing.
+    let submitting = $state(false);
+
+    async function submit() {
+        if (submitting || !canSubmit) return;
+        submitting = true;
+        try {
+            await doSubmit();
+        } finally {
+            submitting = false;
+        }
+    }
+
+    async function doSubmit() {
         const hasSeed = seed != null && seed !== "";
         if (isAudio) {
             const target = voiceTarget;
@@ -518,10 +561,13 @@
         }
         if (isUpscale) {
             if (!upscaleSource) return;
+            // Resolve the tray item to a data URL, applying its crop if any.
+            const [imageUrl] = await resolveTrayImages([upscaleSource]);
+            if (!imageUrl) return;
             ongenerate({
                 kind: "upscale",
                 model: model || undefined,
-                image: resolve([upscaleSource.binId])[0],
+                image: imageUrl,
                 upscaleFactor: effectiveFactor,
                 creativity: effectiveLevel,
             });
@@ -545,7 +591,7 @@
                         : randomSeed()
                     : undefined,
                 steps: supportsSteps ? steps : undefined,
-                images: resolve(keyframes.map((i) => i.binId)),
+                images: await resolveTrayImages(keyframes),
             });
             return;
         }
@@ -568,8 +614,9 @@
                     : undefined,
             n,
             steps: supportsSteps ? steps : undefined,
-            // Resolve tray pointers to data URLs at the API edge.
-            images: resolve(images.map((i) => i.binId)),
+            // Resolve tray items to data URLs at the API edge, applying any
+            // stored crop — the cropped region is what goes to inference.
+            images: await resolveTrayImages(images),
             rewritePrompt,
             resizeInputImages,
         });
@@ -1001,7 +1048,7 @@
                         {upscaleOutput.width}×{upscaleOutput.height} is over the
                         {upscale.maxOutputEdge}px limit
                     {:else if upscaleOutput}
-                        {sourceSize.width}×{sourceSize.height} → {upscaleOutput.width}×{upscaleOutput.height}
+                        {effectiveSourceSize.width}×{effectiveSourceSize.height} → {upscaleOutput.width}×{upscaleOutput.height}
                     {:else}
                         longest edge up to {upscale.maxOutputEdge}px
                     {/if}

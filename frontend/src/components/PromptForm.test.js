@@ -16,11 +16,21 @@ vi.mock("../lib/media-bin.svelte.js", () => ({
     addDataUrl: () => ({ id: "x" }),
     getEntries: () => bin.entries,
     isAudioEntry: (entry) => entry?.mime?.startsWith("audio/"),
+    entryKind: (entry) => {
+        const type = entry?.mime ?? "";
+        if (type.startsWith("audio/")) return "audio";
+        if (type.startsWith("video/")) return "video";
+        return "image";
+    },
     getEntry: (id) => ({ dataUrl: `data:test/${id}` }),
     has: () => true,
     isReady: () => true,
     readImageFiles: async () => [],
     resolve: (ids) => ids.map((id) => `data:test/${id}`),
+    resolveTrayImages: async (items) =>
+        (items ?? []).map(
+            (i) => `data:test/${i.binId}${i.crop ? "#cropped" : ""}`,
+        ),
     setTrayIds: () => {},
 }));
 
@@ -167,6 +177,43 @@ describe("PromptForm · image mode (unchanged)", () => {
         expect(params.outputSize).toBe(1024);
         expect(params.n).toBe(1);
         expect(params.size).toBe("1024x1024");
+    });
+
+    it("sends the cropped region for a queued image that carries a crop", async () => {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "a fox",
+                images: [
+                    { binId: "a", crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } },
+                ],
+                settings: {},
+            }),
+        );
+        const { ongenerate } = mount();
+
+        await fireEvent.click(screen.getByRole("button", { name: /^edit$/i }));
+
+        expect(ongenerate.mock.calls[0][0].images).toEqual([
+            "data:test/a#cropped",
+        ]);
+    });
+
+    it("drops a stored crop the sanitizer rejects, but keeps the image", async () => {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "a fox",
+                images: [{ binId: "a", crop: { x: 9, y: 0, w: 0.5, h: 0.5 } }],
+                settings: {},
+            }),
+        );
+        const { ongenerate } = mount();
+
+        await fireEvent.click(screen.getByRole("button", { name: /^edit$/i }));
+
+        // The image survives at full size.
+        expect(ongenerate.mock.calls[0][0].images).toEqual(["data:test/a"]);
     });
 });
 
@@ -790,6 +837,24 @@ describe("PromptForm · upscale mode", () => {
             upscaleFactor: 4,
             creativity: 7,
         });
+    });
+
+    it("sends the cropped source when the queued source carries a crop", async () => {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: [
+                    { binId: "src1", crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } },
+                ],
+                settings: { model: "kandinskyimagesr" },
+            }),
+        );
+        const { ongenerate } = await upscaleForm();
+
+        await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+
+        expect(ongenerate.mock.calls[0][0].image).toBe("data:test/src1#cropped");
     });
 
     it("sends the defaults explicitly when nothing was touched, including creativity 0", async () => {

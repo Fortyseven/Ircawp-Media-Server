@@ -2,12 +2,21 @@
 import { IDBFactory } from "fake-indexeddb";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+// jsdom cannot decode images, so the canvas crop is stubbed; the bin's
+// behaviour around it (when it is called, fallback on failure) is the
+// point of these tests.
+const cropDataUrlMock = vi.hoisted(() => vi.fn());
+vi.mock("./crop.js", () => ({
+    cropDataUrl: (...args) => cropDataUrlMock(...args),
+}));
+
 // The bin keeps module-level state and a cached DB connection: every test
 // gets a fresh module and a fresh database.
 let bin;
 beforeEach(async () => {
     globalThis.indexedDB = new IDBFactory();
     vi.resetModules();
+    cropDataUrlMock.mockReset();
     bin = await import("./media-bin.svelte.js");
     await bin.initMediaBin();
 });
@@ -93,6 +102,71 @@ describe("media bin · audio clips", () => {
 
         expect(reloaded.getEntries()).toHaveLength(1);
         expect(reloaded.getEntries()[0]).toMatchObject({ name: "me.wav", mime: "audio/wav" });
+    });
+});
+
+describe("media bin · tray resolution (crops at the API edge)", () => {
+    it("resolves tray items to their bin data URLs, in order", async () => {
+        bin.addDataUrl("data:image/png;base64,AAAA", "image/png");
+        bin.addDataUrl("data:image/png;base64,BBBB", "image/png");
+        const [second, first] = bin.getEntries(); // newest first
+
+        const urls = await bin.resolveTrayImages([
+            { binId: first.id },
+            { binId: second.id },
+        ]);
+
+        expect(urls).toEqual([first.dataUrl, second.dataUrl]);
+        expect(cropDataUrlMock).not.toHaveBeenCalled();
+    });
+
+    it("skips ids whose bin entry is gone", async () => {
+        const urls = await bin.resolveTrayImages([
+            { binId: "missing" },
+            null,
+        ]);
+
+        expect(urls).toEqual([]);
+    });
+
+    it("applies a stored crop at the API edge for image entries", async () => {
+        bin.addDataUrl("data:image/png;base64,AAAA", "image/png");
+        const [entry] = bin.getEntries();
+        const crop = { x: 0.25, y: 0.25, w: 0.5, h: 0.5 };
+        cropDataUrlMock.mockResolvedValue("data:image/png;base64,CROPPED");
+
+        const urls = await bin.resolveTrayImages([{ binId: entry.id, crop }]);
+
+        expect(cropDataUrlMock).toHaveBeenCalledWith(entry.dataUrl, crop);
+        expect(urls).toEqual(["data:image/png;base64,CROPPED"]);
+    });
+
+    it("ignores a crop on a non-image entry", async () => {
+        await bin.addFiles([file("voice.wav", "audio/wav")]);
+        const [entry] = bin.getEntries();
+        cropDataUrlMock.mockResolvedValue("data:image/png;base64,CROPPED");
+
+        const urls = await bin.resolveTrayImages([
+            { binId: entry.id, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } },
+        ]);
+
+        expect(cropDataUrlMock).not.toHaveBeenCalled();
+        expect(urls).toEqual([entry.dataUrl]);
+    });
+
+    it("sends the full image when the crop cannot be rendered", async () => {
+        bin.addDataUrl("data:image/png;base64,AAAA", "image/png");
+        const [entry] = bin.getEntries();
+        cropDataUrlMock.mockRejectedValue(new Error("decode failed"));
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+        const urls = await bin.resolveTrayImages([
+            { binId: entry.id, crop: { x: 0, y: 0, w: 0.5, h: 0.5 } },
+        ]);
+
+        expect(urls).toEqual([entry.dataUrl]);
+        expect(warn).toHaveBeenCalled();
+        warn.mockRestore();
     });
 });
 
