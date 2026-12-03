@@ -16,6 +16,7 @@ export default defineConfig({
             "/health": "http://localhost:8100",
             "/backends": "http://localhost:8100",
             "/prompt": "http://localhost:8100",
+            "/audio": "http://localhost:8100",
         },
     },
     build: {
