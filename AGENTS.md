@@ -44,6 +44,7 @@ docs/                Per-model docs (QWENIMAGE21.md, MINIMAXH3VIDEO.md, ...) +
 scripts/             Reproducible model download/conversion scripts (committed)
 models/              Model weights (GGUF + component dirs) — gitignored, huge
 vendor/              Pinned third-party code: ming-image (pinned commit),
+                     SenseNova-U1 (pinned commit, see docs/SENSENOVAU16.md),
                      stable-diffusion.cpp (build/bin/sd-server)
 _untracked/, tmp/    Local scratch (gitignored) — put throwaway work in tmp/
 plans/               Working design notes for in-flight features
@@ -115,4 +116,4 @@ Notes:
 - `docs/ADDING-MODELS.md` — contract + workflow for adding models (read before touching backends)
 - `docs/<MODEL>.md` — per-model notes (conversion, sizing, licenses): QWENIMAGE21(-TURBO),
   MOSSIMAGE, MINIMAXH3IMAGE, MINIMAXH3VIDEO, MING-IMAGE-DESIGN, FIBO2, KANDINSKY-IMAGESR,
-  KREA2TURBO
+  KREA2TURBO, SENSENOVAU16

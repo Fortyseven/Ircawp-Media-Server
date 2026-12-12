@@ -351,6 +351,8 @@ BACKEND_CAPABILITIES = {
     "mossimage8": {"seed": True},
     # Distilled: fixed 8-step, CFG-free; text-to-image only.
     "krea2turbo": {"seed": True, "steps": False},
+    # Pixel-space flow model: 50 steps + CFG by default; text-to-image only.
+    "sensenovau16": {"cfg": "cfg_scale", "seed": True},
     "flux3klein": {"seed": True},
     "flux2klein": {
         "cfg": "guidance_scale",

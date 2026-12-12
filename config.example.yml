@@ -86,6 +86,18 @@ backends:
         base_model: "krea/Krea-2-Turbo"
         text_encoder_4bit: true
         # vae_tiling: true   # lower peak VRAM when decoding very large canvases
+    # SenseNova-U1.6 (8B-MoT): text-to-image, official Q4_0 GGUF run by the vendored
+    # SenseNova-U1 runtime (vendor/SenseNova-U1, see docs/SENSENOVAU16.md).
+    # Sizes snap to multiples of 32. 50 steps, CFG 4 by default.
+    sensenovau16:
+        max_output_size: 1024
+        steps: 50
+        cfg_scale: 4.0
+        model_dir: "models/sensenova-u1.6"   # holds the GGUF plus config/tokenizer files
+        # gguf: "models/sensenova-u1.6/SenseNova-U1.6-8B-MoT-Q4_0.gguf"
+        # balanced: layers streamed from CPU (~2 GiB VRAM peak, ~11 GB RAM); full: all
+        # resident (~11 GiB VRAM, ~30% faster); also fast / low. See the doc.
+        vram_mode: "balanced"
     # MiniMax-H3-Image: text-to-image, fixed six-step distilled grid, no CFG.
     # Needs the transformer GGUF plus the component folder built by
     # scripts/prepare_minimaxh3image_components.py (see docs/MINIMAXH3IMAGE.md).

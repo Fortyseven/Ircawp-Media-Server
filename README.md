@@ -161,6 +161,7 @@ Available backends (set via `model` field or `config.yml`):
 - `mossimage` — MOSS-Image-SFT (text-to-image only), local Q4_K_S GGUF + 4-bit text encoder, 50 steps, CFG 3 (see [docs/MOSSIMAGE.md](docs/MOSSIMAGE.md))
 - `mossimage8` — MOSS-Image-SFT 8-step DMD distillation (same Q4_K_S GGUF plus unmerged LoRA), up to 8 steps, no CFG (see [docs/MOSSIMAGE.md](docs/MOSSIMAGE.md))
 - `krea2turbo` — Krea-2-Turbo (text-to-image only), local Q4_K_S GGUF 13B transformer + 4-bit text encoder, 8-step distilled sampling, no CFG; gated weights, Krea 2 Community License (see [docs/KREA2TURBO.md](docs/KREA2TURBO.md))
+- `sensenovau16` — SenseNova-U1.6 8B-MoT (text-to-image only), official Q4_0 GGUF run by the vendored SenseNova-U1 runtime, 50 steps, CFG 4, pixel-space (no VAE), sizes snap to multiples of 32; Apache-2.0 (see [docs/SENSENOVAU16.md](docs/SENSENOVAU16.md))
 - `minimaxh3image` — MiniMax-H3-Image (text-to-image and multi-reference editing up to 16 images; editing not yet run on the real model), local Q4_K_S GGUF + 4-bit text encoder, fixed 6-step distilled sampling, no CFG, 2048px default; community license restricts territory and hosted use (see [docs/MINIMAXH3IMAGE.md](docs/MINIMAXH3IMAGE.md))
 - `ming_design` — Ming-Image-0.1-Design (text-to-image and single-image editing; RGBA/transparent output, strong text rendering), local Q4_K_M GGUFs, 12 steps, CFG 1.0; needs `just ming-setup` (see [docs/MING-IMAGE-DESIGN.md](docs/MING-IMAGE-DESIGN.md))
 - `flux3klein` — FLUX.3 Klein, local Q5_K_M GGUF transformer, fixed 16-step distilled sampling, max 1024px
