@@ -114,4 +114,5 @@ Notes:
 - `README.md` — user-facing summary: endpoints + backend list
 - `docs/ADDING-MODELS.md` — contract + workflow for adding models (read before touching backends)
 - `docs/<MODEL>.md` — per-model notes (conversion, sizing, licenses): QWENIMAGE21(-TURBO),
-  MOSSIMAGE, MINIMAXH3IMAGE, MINIMAXH3VIDEO, MING-IMAGE-DESIGN, FIBO2, KANDINSKY-IMAGESR
+  MOSSIMAGE, MINIMAXH3IMAGE, MINIMAXH3VIDEO, MING-IMAGE-DESIGN, FIBO2, KANDINSKY-IMAGESR,
+  KREA2TURBO

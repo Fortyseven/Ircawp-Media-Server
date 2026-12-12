@@ -76,6 +76,16 @@ backends:
         base_model: "OpenMOSS-Team/MOSS-Image-SFT"
         adapter: "lodestones/MOSS-Image-SFT-8-steps-dmd"
         text_encoder_4bit: true
+    # Krea-2-Turbo: text-to-image, 8-step distilled, no CFG. Local Q4_K_S GGUF
+    # transformer (see docs/KREA2TURBO.md); text encoder/VAE come from the gated
+    # base repo (accept its license on Hugging Face first).
+    krea2turbo:
+        max_output_size: 1024
+        steps: 8
+        gguf: "models/krea2_turbo_Q4_K_S.gguf"
+        base_model: "krea/Krea-2-Turbo"
+        text_encoder_4bit: true
+        # vae_tiling: true   # lower peak VRAM when decoding very large canvases
     # MiniMax-H3-Image: text-to-image, fixed six-step distilled grid, no CFG.
     # Needs the transformer GGUF plus the component folder built by
     # scripts/prepare_minimaxh3image_components.py (see docs/MINIMAXH3IMAGE.md).

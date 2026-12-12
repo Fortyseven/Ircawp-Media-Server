@@ -349,6 +349,8 @@ BACKEND_CAPABILITIES = {
     },
     "mossimage": {"cfg": "guidance_scale", "seed": True},
     "mossimage8": {"seed": True},
+    # Distilled: fixed 8-step, CFG-free; text-to-image only.
+    "krea2turbo": {"seed": True, "steps": False},
     "flux3klein": {"seed": True},
     "flux2klein": {
         "cfg": "guidance_scale",
