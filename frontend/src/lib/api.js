@@ -255,9 +255,27 @@ export async function promptFromImages({ images, signal }) {
     return rewritePromptViaBackend({ images, mode: "describe" }, signal);
 }
 
-// The server lists image backends only by default; this UI drives both kinds.
+// Media kinds the UI can drive; the server also has `vector` (served by
+// POST /images/vectorizations, no UI yet).
+export const UI_MEDIA_KINDS = ["image", "video", "audio", "upscale"];
+
+// The server lists image backends only by default; we ask for all kinds, then
+// drop any backend whose media kind this UI cannot drive (e.g. `vector`).
 export async function getBackends(media = "all") {
-    return request(`/backends?media=${encodeURIComponent(media)}`);
+    const res = await request(`/backends?media=${encodeURIComponent(media)}`);
+    if (!res || !Array.isArray(res.backends)) return res;
+    const caps = res.capabilities;
+    const drivable = (id) => {
+        const kind = caps?.[id]?.media;
+        return kind === undefined || UI_MEDIA_KINDS.includes(kind);
+    };
+    const out = { ...res, backends: res.backends.filter(drivable) };
+    if (caps && typeof caps === "object") {
+        out.capabilities = Object.fromEntries(
+            Object.entries(caps).filter(([id]) => drivable(id)),
+        );
+    }
+    return out;
 }
 
 export async function unloadBackends() {

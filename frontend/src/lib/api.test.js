@@ -11,6 +11,7 @@ import {
     fetchVideoBlob,
     getBackends,
     getVideoProgress,
+    UI_MEDIA_KINDS,
 } from "./api.js";
 
 function jsonResponse(body, status = 200) {
@@ -236,6 +237,136 @@ describe("getBackends", () => {
         await getBackends();
 
         expect(lastCall().url).toBe("/backends?media=all");
+    });
+
+    it("passes an explicit media argument through, URL-encoded", async () => {
+        fetchMock.mockResolvedValue(
+            jsonResponse({ default: "a", backends: [], capabilities: {} }),
+        );
+
+        await getBackends("image video");
+
+        expect(lastCall().url).toBe("/backends?media=image%20video");
+    });
+
+    describe("guard against media kinds the UI cannot drive", () => {
+        const payload = () => ({
+            default: "flux",
+            backends: ["flux", "wan", "tts", "esrgan", "svgtracer"],
+            capabilities: {
+                flux: { media: "image", sizes: ["1024x1024"] },
+                wan: { media: "video", max_seconds: 5 },
+                tts: { media: "audio", voices: true },
+                esrgan: { media: "upscale", factors: [2, 4] },
+                svgtracer: { media: "vector", formats: ["svg"] },
+            },
+        });
+
+        it("exports exactly the drivable media kinds", () => {
+            expect([...UI_MEDIA_KINDS].sort()).toEqual(
+                ["audio", "image", "upscale", "video"],
+            );
+        });
+
+        it("drops vector backends from backends and capabilities, leaving the rest untouched", async () => {
+            fetchMock.mockResolvedValue(jsonResponse(payload()));
+
+            const res = await getBackends();
+
+            const expected = payload();
+            delete expected.capabilities.svgtracer;
+            expected.backends = ["flux", "wan", "tts", "esrgan"];
+            expect(res).toEqual(expected);
+            expect(res.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
+            expect(res.capabilities).not.toHaveProperty("svgtracer");
+            expect(res.default).toBe("flux");
+        });
+
+        it("drops unknown future media kinds the same way", async () => {
+            const body = payload();
+            body.backends.push("holo");
+            body.capabilities.holo = { media: "hologram" };
+            fetchMock.mockResolvedValue(jsonResponse(body));
+
+            const res = await getBackends();
+
+            expect(res.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
+            expect(res.capabilities).not.toHaveProperty("holo");
+            expect(res.capabilities).not.toHaveProperty("svgtracer");
+        });
+
+        it("keeps a backend with no capabilities entry or no media field", async () => {
+            fetchMock.mockResolvedValue(
+                jsonResponse({
+                    default: "old",
+                    backends: ["old", "nomedia", "svgtracer", "flux"],
+                    capabilities: {
+                        nomedia: { sizes: ["512x512"] },
+                        svgtracer: { media: "vector" },
+                        flux: { media: "image" },
+                    },
+                }),
+            );
+
+            const res = await getBackends();
+
+            expect(res.backends).toEqual(["old", "nomedia", "flux"]);
+            expect(res.capabilities).toEqual({
+                nomedia: { sizes: ["512x512"] },
+                flux: { media: "image" },
+            });
+        });
+
+        it("returns a response without capabilities as-is, keeping all backends", async () => {
+            fetchMock.mockResolvedValue(
+                jsonResponse({ default: "a", backends: ["a", "b"] }),
+            );
+
+            const res = await getBackends();
+
+            expect(res).toEqual({ default: "a", backends: ["a", "b"] });
+        });
+
+        it("keeps the request URL unchanged", async () => {
+            fetchMock.mockResolvedValue(jsonResponse(payload()));
+
+            await getBackends();
+
+            expect(lastCall().url).toBe("/backends?media=all");
+        });
+
+        it("does not mutate the payload it was given, so repeated calls agree", async () => {
+            // fetch hands back a shared, already-parsed object via json().
+            const shared = payload();
+            const snapshot = structuredClone(shared);
+            fetchMock.mockImplementation(async () => ({
+                ok: true,
+                status: 200,
+                headers: new Headers({ "Content-Type": "application/json" }),
+                json: async () => shared,
+                text: async () => JSON.stringify(shared),
+            }));
+
+            const first = await getBackends();
+            const second = await getBackends();
+
+            expect(shared).toEqual(snapshot);
+            expect(second).toEqual(first);
+            expect(first.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
+            expect(first.backends).not.toBe(shared.backends);
+            expect(first.capabilities).not.toBe(shared.capabilities);
+        });
+
+        it("returns the server's default as sent even if it is undrivable", async () => {
+            const body = payload();
+            body.default = "svgtracer";
+            fetchMock.mockResolvedValue(jsonResponse(body));
+
+            const res = await getBackends();
+
+            expect(res.default).toBe("svgtracer");
+            expect(res.backends).not.toContain("svgtracer");
+        });
     });
 });
 
