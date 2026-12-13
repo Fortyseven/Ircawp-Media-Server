@@ -70,4 +70,14 @@ disagreements (forced-token logit below the max): bf16 logits tie exactly often.
 - Quality on real-world inputs, sampling (`temperature > 0`), and any comparison with vtracer/potrace: not done.
 - The unit/API tests use fakes. The real model was verified through `runtime.load` and `execute()` on a GPU; see the
   smoke-test status in the project notes for the real HTTP route.
-- The web UI (vectorize form, SVG download) was driven end to end in headless Chrome once; it has jsdom component tests but no browser test suite.
+- The web UI (vectorize form, inline SVG result, compare, zoom, copy, SVG download) was driven in headless Chrome, with the vectorization response mocked in the final run; it has jsdom component tests but no browser test suite.
+
+## Web UI: the result is an inline `<svg>`
+
+`ResultGrid` renders the SVG as a real `<svg>` element (not the PNG preview), so it stays sharp at any zoom. Inline
+SVG shares the page, so `frontend/src/lib/svg-inline.js` prepares it first, as defense in depth behind the
+server's sanitizer: it refuses any SVG containing `<style>` (a global leak; the UI falls back to the PNG preview
+`<img>`), strips scripts/handlers/non-fragment links, scopes every `id` and its references per result, and clips
+the content to the viewBox (browsers clip to the element box, so out-of-picture content would otherwise show in the
+letterbox bands). Holding `z` still shows the original; `copy` / Ctrl+C rasterizes the original SVG to a canvas at the
+current zoom and writes a PNG to the clipboard.

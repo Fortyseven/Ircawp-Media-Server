@@ -1,6 +1,13 @@
+<script module>
+    // Inline SVG ids live in the page's one document, so every prepared SVG
+    // needs a scope no other result (or other grid instance) has used.
+    let inlineSerial = 0;
+</script>
+
 <script>
     import { tick } from "svelte";
     import { speechExtension } from "../lib/audio-options.js";
+    import { prepareInlineSvg } from "../lib/svg-inline.js";
     import { stepZoom, zoomLabel } from "../lib/zoom.js";
 
     let { result = null } = $props();
@@ -15,6 +22,24 @@
     const isAudio = $derived(result?.kind === "audio");
     const isUpscale = $derived(result?.kind === "upscale");
     const isVector = $derived(result?.kind === "vector");
+
+    // A new scope for every result, so ids never repeat across consecutive
+    // results; the image index separates the images within one result.
+    const inlineScope = $derived.by(() => {
+        result;
+        return `svg${++inlineSerial}`;
+    });
+    // Vectorized images drawn as a real inline <svg> (null: use the PNG
+    // preview <img>). Prepared once per result, not per render.
+    const prepared = $derived(
+        isVector
+            ? result.images.map((img, i) =>
+                  img.svg
+                      ? prepareInlineSvg(img.svg, `${inlineScope}-${i}`)
+                      : null,
+              )
+            : [],
+    );
     // Generated speech lives in history as a Blob, like video.
     let audioUrl = $state(null);
     let audioEl = $state(null);
@@ -154,17 +179,66 @@
         copyNoteTimer = setTimeout(() => (copyNote = null), 2500);
     }
 
-    // Draw exactly what the frame is showing: the part of the picture that
-    // is inside the frame right now, at screen size (times the display's pixel
-    // ratio). It paints whichever picture is on screen, so with z held it is
-    // the original, framed identically to the output.
-    function renderZoomedView(index) {
+    // What is on screen for image `index`, as something canvas can draw: the
+    // <img> itself, or (an inline svg has no pixels of its own) the SVG
+    // rasterized through a detached Image. `boxElement` is the element whose
+    // rectangle is the whole picture.
+    async function drawSource(index) {
         const frame = shotViews[index];
-        const img = frame?.querySelector("img");
-        if (!img || !img.naturalWidth) return null;
+        if (!frame) return null;
+        const img = frame.querySelector("img");
+        if (img) {
+            if (!img.naturalWidth) return null;
+            return {
+                drawable: img,
+                naturalWidth: img.naturalWidth,
+                naturalHeight: img.naturalHeight,
+                boxElement: img,
+            };
+        }
+        const boxElement = frame.querySelector(".inline-svg");
+        const dims = dimsOf(index);
+        const svg = result.images[index]?.svg;
+        if (!boxElement || !dims || !svg) return null;
 
+        const raster = new Image();
+        await new Promise((resolve, reject) => {
+            raster.onload = resolve;
+            raster.onerror = () => reject(new Error("could not render the svg"));
+            raster.src = svgUrl(svg);
+        });
+        // Some engines report no intrinsic size for an SVG; the prepared size
+        // is what the picture is laid out at anyway.
+        return {
+            drawable: raster,
+            naturalWidth: raster.naturalWidth || dims.width,
+            naturalHeight: raster.naturalHeight || dims.height,
+            boxElement,
+        };
+    }
+
+    // Zoomed: draw exactly what the frame is showing, the part of the picture
+    // that is inside the frame right now, at screen size (times the display's
+    // pixel ratio). It paints whichever picture is on screen, so with z held
+    // it is the original, framed identically to the output.
+    // Not zoomed there is no "view" to speak of: the whole picture at its own
+    // resolution.
+    function renderView(index, source, zoomed) {
+        const { drawable, naturalWidth, naturalHeight, boxElement } = source;
+        const canvas = document.createElement("canvas");
+
+        if (!zoomed) {
+            canvas.width = naturalWidth;
+            canvas.height = naturalHeight;
+            canvas
+                .getContext("2d")
+                .drawImage(drawable, 0, 0, naturalWidth, naturalHeight);
+            return canvas;
+        }
+
+        const frame = shotViews[index];
         const view = frame.getBoundingClientRect();
-        const box = img.getBoundingClientRect();
+        const box = boxElement.getBoundingClientRect();
         const left = Math.max(box.left, view.left);
         const top = Math.max(box.top, view.top);
         // clientWidth/Height leave out the scrollbars.
@@ -172,15 +246,14 @@
         const bottom = Math.min(box.bottom, view.top + frame.clientHeight);
         if (right <= left || bottom <= top) return null;
 
-        const scaleX = img.naturalWidth / box.width;
-        const scaleY = img.naturalHeight / box.height;
+        const scaleX = naturalWidth / box.width;
+        const scaleY = naturalHeight / box.height;
         const ratio = window.devicePixelRatio || 1;
 
-        const canvas = document.createElement("canvas");
         canvas.width = Math.round((right - left) * ratio);
         canvas.height = Math.round((bottom - top) * ratio);
         canvas.getContext("2d").drawImage(
-            img,
+            drawable,
             (left - box.left) * scaleX,
             (top - box.top) * scaleY,
             (right - left) * scaleX,
@@ -193,24 +266,12 @@
         return canvas;
     }
 
-    // Not zoomed, there is no "view" to speak of: copy the whole picture at
-    // its own resolution.
-    function renderWholeImage(index) {
-        const img = shotViews[index]?.querySelector("img");
-        if (!img || !img.naturalWidth) return null;
-        const canvas = document.createElement("canvas");
-        canvas.width = img.naturalWidth;
-        canvas.height = img.naturalHeight;
-        canvas.getContext("2d").drawImage(img, 0, 0);
-        return canvas;
-    }
-
     async function copyView(index) {
         try {
-            const canvas =
-                zoom[index] != null
-                    ? renderZoomedView(index)
-                    : renderWholeImage(index);
+            const source = await drawSource(index);
+            const canvas = source
+                ? renderView(index, source, zoom[index] != null)
+                : null;
             if (!canvas) throw new Error("nothing to copy");
             // The async clipboard only exists on https or localhost.
             if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
@@ -303,7 +364,7 @@
     // the viewport wrapper rather than the <img>, because a zoomed <img> is
     // no longer the size of the frame.
     function fitScale(index, viewport) {
-        const dims = outputDimensions[index];
+        const dims = dimsOf(index);
         if (!dims || !viewport) return 0;
         return Math.min(
             viewport.offsetWidth / dims.width,
@@ -343,7 +404,7 @@
         if (!zoomArmed || comparing) return;
         const img = event.currentTarget;
         const viewport = img.parentElement;
-        const dims = outputDimensions[index];
+        const dims = dimsOf(index);
         const fit = fitScale(index, viewport);
         if (!dims || !(fit > 0)) return;
 
@@ -388,7 +449,7 @@
     // so holding z flips between them at identical framing and scroll.
     function zoomStyle(index) {
         const level = zoom[index];
-        const dims = outputDimensions[index];
+        const dims = dimsOf(index);
         if (level == null || !dims) return undefined;
         return `width: ${dims.width * level}px; max-width: none; height: auto; flex: none;`;
     }
@@ -415,6 +476,14 @@
         };
     }
 
+    // The picture's own size: known up front for an inline svg, otherwise
+    // read from the <img> once it has loaded.
+    function dimsOf(index) {
+        const inline = prepared[index];
+        if (inline) return { width: inline.width, height: inline.height };
+        return outputDimensions[index];
+    }
+
     function saveOutputDimensions(index, event) {
         outputDimensions[index] = {
             width: event.currentTarget.naturalWidth,
@@ -423,7 +492,7 @@
     }
 
     function comparisonStyle(index) {
-        const output = outputDimensions[index];
+        const output = dimsOf(index);
         if (!sourceDimensions || !output) return undefined;
 
         const sourceEdge = Math.max(
@@ -592,6 +661,7 @@
         class:multi={result.images.length > 1}
     >
         {#each result.images as img, i}
+            {@const inline = prepared[i]}
             <figure class="shot">
                 <div
                     class="shot-view"
@@ -600,6 +670,27 @@
                 >
                     <!-- Zoom and pan are pointer conveniences gated on held
                          keys; the picture itself is not a control. -->
+                    {#if inline && !(comparing && sourceImage)}
+                        <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
+                        <div
+                            class="inline-svg"
+                            class:zoomed={zoom[i] != null}
+                            class:zoom-in={zoomArmed && !altHeld}
+                            class:zoom-out={zoomArmed && altHeld}
+                            class:pan={!zoomArmed && spaceHeld && zoom[i] != null}
+                            class:panning={panning?.index === i}
+                            role="img"
+                            aria-label={result.prompt || result.model}
+                            style={zoomStyle(i)}
+                            onpointerdown={(event) => handlePointerDown(i, event)}
+                            onpointermove={handlePointerMove}
+                            onpointerup={handlePointerUp}
+                            onpointercancel={handlePointerUp}
+                            onclick={(event) => handleZoomClick(i, event)}
+                        >
+                            {@html inline.markup}
+                        </div>
+                    {:else}
                     <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
                     <img
                         draggable="false"
@@ -628,6 +719,7 @@
                             }
                         }}
                     />
+                    {/if}
                 </div>
                 <figcaption class="mono">
                     {#if comparing}
@@ -694,3 +786,51 @@
         <p class="prompt-line">“{result.prompt}”</p>
     {/if}
 {/if}
+
+<style>
+    /* The inline <svg> of a vectorized result stands in for the <img>: the
+       wrapper takes the <img>'s place in the frame (see ".shot img" in
+       style.css) and the svg fills it, letterboxed like object-fit: contain. */
+    .inline-svg {
+        display: flex;
+        flex-direction: column;
+        width: 100%;
+        max-width: 100%;
+        margin: 0 auto;
+        flex: 1;
+        min-height: 0;
+    }
+
+    .inline-svg :global(svg) {
+        display: block;
+        width: 100%;
+        height: 100%;
+        min-height: 0;
+    }
+
+    /* Zoomed: the wrapper gets an explicit pixel width (inline style), the
+       frame scrolls, and the svg's height follows its aspect ratio. */
+    .inline-svg.zoomed {
+        margin: auto;
+    }
+
+    .inline-svg.zoomed :global(svg) {
+        height: auto;
+    }
+
+    .inline-svg.zoom-in {
+        cursor: zoom-in;
+    }
+
+    .inline-svg.zoom-out {
+        cursor: zoom-out;
+    }
+
+    .inline-svg.pan {
+        cursor: grab;
+    }
+
+    .inline-svg.panning {
+        cursor: grabbing;
+    }
+</style>
