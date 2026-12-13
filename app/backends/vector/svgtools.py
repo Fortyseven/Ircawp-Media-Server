@@ -2,7 +2,8 @@
 
 The model sees a square, gray-padded canvas and answers with raw text. These helpers
 prepare that input, pull the SVG out of the reply, make it safe to serve to browsers,
-crop it back to the source aspect ratio and render a PNG preview.
+crop it back to the source aspect ratio and render a PNG preview. `partial_svg` does
+the same for a reply that is still being generated (live preview of a half-written SVG).
 """
 
 import math
@@ -56,6 +57,11 @@ _URL_FRAGMENT = re.compile(
     r"""url\s*\(\s*(?:'#[^'()]*'|"#[^"()]*"|#[^'"()\s]*)\s*\)""", re.IGNORECASE
 )
 _PLAIN_LENGTH = re.compile(r"\s*(\d+(?:\.\d+)?)(?:px)?\s*")
+
+_SVG_START = re.compile(r"<svg\b", re.IGNORECASE)
+_NAME = re.compile(r"[^\s/>]+")
+_QUOTE_OR_GT = re.compile(r"""[>"']""")
+_ENTITY_FRAGMENT = re.compile(r"[#\w]*")
 
 
 def prepare_input(image: Image.Image, pad_size: int = PAD_SIZE) -> Image.Image:
@@ -147,6 +153,85 @@ def fit_to_source(svg: str, source_width: int, source_height: int, pad_size: int
     return _serialize(root)
 
 
+def close_partial_svg(raw: str) -> str | None:
+    """Turn a (possibly cut-off) streaming reply into a well-formed `<svg>` document.
+
+    Everything before the first `<svg` start tag is dropped. The text is tokenised in a
+    single linear pass (quote-aware tags, comments, CDATA, processing instructions); the
+    result is the input up to the last *complete* token, verbatim, followed by the end
+    tags of every element still open. Trailing partial text is kept, minus a dangling
+    `&...` entity fragment. Content stops at the root's end tag (anything after it is
+    dropped) or at a mismatched end tag (the content before it is used).
+
+    Returns None while the root start tag is not yet complete. Never raises. The result
+    is not sanitised and may still be malformed in ways this scan does not check
+    (duplicate attributes, unknown prefixes, ...): feed it to `sanitize_svg`.
+    """
+    match = _SVG_START.search(raw)
+    if match is None:
+        return None
+    start = match.start()
+    root_end = _find_tag_end(raw, match.end())
+    if root_end < 0:
+        return None
+    if raw[root_end - 1] == "/":
+        return raw[start : root_end + 1]
+    stack = [_NAME.match(raw, start + 1).group()]
+    size = len(raw)
+    pos = cut = root_end + 1
+    while pos < size:
+        if raw[pos] != "<":
+            lt = raw.find("<", pos)
+            if lt < 0:
+                cut = _without_entity_fragment(raw, pos, size)
+                break
+            pos = cut = lt
+            continue
+        if raw.startswith("<!--", pos):
+            end, tail = raw.find("-->", pos + 4), 3
+        elif raw.startswith("<![CDATA[", pos):
+            end, tail = raw.find("]]>", pos + 9), 3
+        elif raw.startswith("<?", pos):
+            end, tail = raw.find("?>", pos + 2), 2
+        elif raw.startswith("</", pos):
+            gt = raw.find(">", pos + 2)
+            if gt < 0 or raw[pos + 2 : gt].rstrip() != stack[-1]:
+                break
+            stack.pop()
+            if not stack:
+                return raw[start : gt + 1]
+            pos = cut = gt + 1
+            continue
+        else:
+            end, tail = _find_tag_end(raw, pos + 1), 1
+            if end >= 0 and not raw.startswith("<!", pos):  # a declaration (`<!DOCTYPE`) opens nothing
+                name = _NAME.match(raw, pos + 1)
+                if name is None:
+                    break  # `<` that starts no element: not XML, stop here
+                if raw[end - 1] != "/":
+                    stack.append(name.group())
+        if end < 0:
+            break
+        pos = cut = end + tail
+    return raw[start:cut] + "".join(f"</{name}>" for name in reversed(stack))
+
+
+def partial_svg(raw: str, source_width: int, source_height: int) -> str | None:
+    """Sanitised, source-cropped SVG of whatever has been generated so far, else None.
+
+    Live preview of a half-written reply: `close_partial_svg`, then the usual
+    `sanitize_svg` and `fit_to_source`. None means there is nothing drawable yet or the
+    partial text cannot be turned into a safe SVG (yet); it never raises.
+    """
+    closed = close_partial_svg(raw)
+    if closed is None:
+        return None
+    try:
+        return fit_to_source(sanitize_svg(closed), source_width, source_height)
+    except VectorizationFailed:
+        return None
+
+
 def render_preview(svg: str, max_edge: int = 1024) -> bytes:
     """Render the SVG to PNG bytes whose longest edge is `max_edge` pixels."""
     if isinstance(max_edge, bool) or not isinstance(max_edge, int) or max_edge <= 0:
@@ -156,6 +241,31 @@ def render_preview(svg: str, max_edge: int = 1024) -> bytes:
         return bytes(resvg_py.svg_to_bytes(svg_string=svg, width=max_edge, height=max_edge))
     except ValueError as exc:
         raise VectorizationFailed(f"SVG could not be rendered: {exc}") from exc
+
+
+def _find_tag_end(text: str, pos: int) -> int:
+    """Index of the `>` ending the tag whose body starts at `pos`, or -1 if incomplete.
+
+    Quote-aware: a `>` inside an attribute value does not end the tag.
+    """
+    while True:
+        match = _QUOTE_OR_GT.search(text, pos)
+        if match is None:
+            return -1
+        if match.group() == ">":
+            return match.start()
+        close = text.find(match.group(), match.end())
+        if close < 0:
+            return -1
+        pos = close + 1
+
+
+def _without_entity_fragment(text: str, pos: int, end: int) -> int:
+    """`end`, moved back before a dangling `&...` (entity cut off before its `;`)."""
+    amp = text.rfind("&", pos, end)
+    if amp >= 0 and _ENTITY_FRAGMENT.fullmatch(text, amp + 1, end):
+        return amp
+    return end
 
 
 def _parse(text: str) -> ET.Element:

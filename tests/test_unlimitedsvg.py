@@ -579,6 +579,301 @@ class ProgressTrackerTests(unittest.TestCase):
             tracker(self.IDS, self._scores())
 
 
+class RecordingState(dict):
+    """A progress_state that remembers every value ever written to "partial_svg"."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.partial_writes = []
+
+    def __setitem__(self, key, value):
+        if key == "partial_svg":
+            self.partial_writes.append(value)
+        super().__setitem__(key, value)
+
+
+PROMPT_LEN = 6
+PROMPT_IDS = list(range(100, 100 + PROMPT_LEN))
+
+
+def _ids_at(call_number: int, prompt_len: int = PROMPT_LEN) -> torch.Tensor:
+    """input_ids as generate() shows them to the processor on call `call_number` (1-based):
+    the prompt plus every token generated so far (the first call sees only the prompt)."""
+    return torch.arange(100, 100 + prompt_len + call_number - 1, dtype=torch.long).unsqueeze(0)
+
+
+def _generated_at(call_number: int, prompt_len: int = PROMPT_LEN) -> list[int]:
+    return list(range(100 + prompt_len, 100 + prompt_len + call_number - 1))
+
+
+def _fake_tokenizer():
+    tokenizer = MagicMock(name="tokenizer")
+    tokenizer.decode.side_effect = lambda ids, skip_special_tokens=False: f"decoded-{len(ids)}"
+    return tokenizer
+
+
+def _drive(tracker, calls: int, prompt_len: int = PROMPT_LEN):
+    scores = torch.zeros(1, 10)
+    for n in range(1, calls + 1):
+        tracker(_ids_at(n, prompt_len), scores)
+
+
+class ProgressSnapshotTests(unittest.TestCase):
+    """Live preview: every SNAPSHOT_EVERY tokens the tracker publishes the SVG drawn so far.
+
+    `partial_svg` (svgtools) is stubbed so these tests pin only the tracker's wiring.
+    """
+
+    SIZE = (1000, 600)
+
+    def _tracker(self, state, tokenizer=None, backend=None, **kwargs):
+        tokenizer = tokenizer if tokenizer is not None else _fake_tokenizer()
+        config = {"progress_state": state} if state is not None else {}
+        tracker = _module().ProgressTracker(
+            backend or MagicMock(), config, 4096, tokenizer=tokenizer, source_size=self.SIZE, **kwargs
+        )
+        return tracker, tokenizer
+
+    def test_snapshot_cadence_constant_is_32_tokens(self):
+        self.assertEqual(_module().SNAPSHOT_EVERY, 32)
+        state = {}
+        tracker, tokenizer = self._tracker(state)
+        with patch(f"{MODULE}.partial_svg", return_value="<svg/>") as partial:
+            _drive(tracker, 31)
+            tokenizer.decode.assert_not_called()
+            tracker(_ids_at(32), torch.zeros(1, 10))
+            self.assertEqual(tokenizer.decode.call_count, 1)
+            self.assertEqual(partial.call_count, 1)
+        self.assertEqual(state["partial_svg"], "<svg/>")
+
+    def test_decodes_only_the_generated_tokens_and_publishes_the_partial_svg(self):
+        state = {}
+        tracker, tokenizer = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 5), patch(
+            f"{MODULE}.partial_svg", return_value="<svg>so far</svg>"
+        ) as partial:
+            _drive(tracker, 4)
+            self.assertNotIn("partial_svg", state)
+            tracker(_ids_at(5), torch.zeros(1, 10))
+
+        (call,) = tokenizer.decode.call_args_list
+        ids = call.args[0]
+        self.assertIsInstance(ids, list, "decode() must get a plain list of ints, not a tensor")
+        self.assertTrue(all(type(i) is int for i in ids))
+        self.assertEqual(ids, _generated_at(5), "the prompt tokens must be sliced off")
+        self.assertIs(call.kwargs.get("skip_special_tokens"), True)
+        partial.assert_called_once_with("decoded-4", *self.SIZE)
+        self.assertEqual(state["partial_svg"], "<svg>so far</svg>")
+        self.assertEqual(state["step"], 1, "step reporting is unchanged by snapshotting")
+        self.assertEqual(state["total_steps"], 4096)
+
+    def test_prompt_length_is_taken_from_the_first_call_only(self):
+        state = {}
+        tracker, tokenizer = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 3), patch(f"{MODULE}.partial_svg", return_value="<svg/>"):
+            _drive(tracker, 9, prompt_len=11)
+        lengths = [len(c.args[0]) for c in tokenizer.decode.call_args_list]
+        self.assertEqual(lengths, [2, 5, 8])
+        self.assertEqual(tokenizer.decode.call_args_list[-1].args[0], _generated_at(9, prompt_len=11))
+
+    def test_decodes_only_on_the_cadence_not_every_token(self):
+        state = {}
+        tracker, tokenizer = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 10), patch(
+            f"{MODULE}.partial_svg", return_value="<svg/>"
+        ) as partial:
+            _drive(tracker, 100)
+        self.assertEqual(tokenizer.decode.call_count, 10)
+        self.assertEqual(partial.call_count, 10)
+        self.assertEqual(tracker.count, 100)
+
+    def test_an_unchanged_snapshot_is_not_republished(self):
+        state = RecordingState()
+        tracker, _ = self._tracker(state)
+        results = ["<svg>a</svg>", "<svg>a</svg>", "<svg>b</svg>", "<svg>b</svg>"]
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(
+            f"{MODULE}.partial_svg", side_effect=results
+        ) as partial:
+            _drive(tracker, 8)
+        self.assertEqual(partial.call_count, 4)
+        self.assertEqual(state.partial_writes, ["<svg>a</svg>", "<svg>b</svg>"])
+        self.assertEqual(state["partial_svg"], "<svg>b</svg>")
+
+    def test_a_none_snapshot_leaves_the_earlier_one_in_place(self):
+        state = {}
+        tracker, _ = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(
+            f"{MODULE}.partial_svg", side_effect=["<svg>first</svg>", None, None]
+        ):
+            _drive(tracker, 6)
+        self.assertEqual(state["partial_svg"], "<svg>first</svg>")
+
+    def test_a_none_snapshot_before_any_good_one_sets_nothing(self):
+        state = {}
+        tracker, _ = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(f"{MODULE}.partial_svg", return_value=None):
+            _drive(tracker, 6)
+        self.assertNotIn("partial_svg", state)
+        self.assertEqual(state["step"], 1)
+
+    def test_snapshot_failures_never_break_generation_or_progress(self):
+        def bad_decode(tokenizer):
+            tokenizer.decode.side_effect = RuntimeError("decode exploded")
+            return patch(f"{MODULE}.partial_svg", return_value="<svg/>")
+
+        def bad_partial(tokenizer):
+            return patch(f"{MODULE}.partial_svg", side_effect=ValueError("partial_svg exploded"))
+
+        for name, make_patch in {"decode": bad_decode, "partial_svg": bad_partial}.items():
+            with self.subTest(failing=name):
+                state = {}
+                tracker, tokenizer = self._tracker(state)
+                scores = torch.zeros(1, 10)
+                with patch.object(_module(), "SNAPSHOT_EVERY", 4), make_patch(tokenizer):
+                    for n in range(1, 13):
+                        self.assertIs(tracker(_ids_at(n), scores), scores)
+                self.assertEqual(tracker.count, 12)
+                # PROGRESS_EVERY is 16, so after 12 tokens the last progress write is still the first one.
+                self.assertEqual(state["step"], 1, "progress writes are unaffected by a failed snapshot")
+                self.assertEqual(state["total_steps"], 4096)
+                self.assertNotIn("partial_svg", state)
+
+    def test_a_failed_snapshot_keeps_the_previous_good_one(self):
+        state = {}
+        tracker, _ = self._tracker(state)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(
+            f"{MODULE}.partial_svg", side_effect=["<svg>ok</svg>", RuntimeError("boom"), "<svg>later</svg>"]
+        ):
+            _drive(tracker, 4)
+            self.assertEqual(state["partial_svg"], "<svg>ok</svg>")
+            for n in (5, 6):
+                tracker(_ids_at(n), torch.zeros(1, 10))
+        self.assertEqual(state["partial_svg"], "<svg>later</svg>")
+
+    def test_cancellation_still_propagates_and_is_checked_before_any_snapshot_work(self):
+        backend = MagicMock()
+        backend.raise_if_cancelled.side_effect = [None, None, None, None, GenerationCancelled()]
+        state = {}
+        tracker, tokenizer = self._tracker(state, backend=backend)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 5), patch(f"{MODULE}.partial_svg") as partial:
+            _drive(tracker, 4)
+            with self.assertRaises(GenerationCancelled) as ctx:
+                tracker(_ids_at(5), torch.zeros(1, 10))
+        self.assertIs(type(ctx.exception), GenerationCancelled)
+        tokenizer.decode.assert_not_called()
+        partial.assert_not_called()
+        self.assertNotIn("partial_svg", state)
+
+    def test_cancellation_is_not_swallowed_by_the_snapshot_guard(self):
+        event = Event()
+        state = {}
+        tracker = _module().ProgressTracker(
+            MediaBackend(), {"cancellation_event": event, "progress_state": state}, 1000,
+            tokenizer=_fake_tokenizer(), source_size=self.SIZE,
+        )
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(f"{MODULE}.partial_svg", return_value="<svg/>"):
+            _drive(tracker, 2)
+            event.set()
+            with self.assertRaises(GenerationCancelled):
+                tracker(_ids_at(3), torch.zeros(1, 10))
+            self.assertEqual(state["partial_svg"], "<svg/>")
+
+    def test_no_snapshot_work_without_a_progress_state(self):
+        tracker, tokenizer = self._tracker(None)
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(f"{MODULE}.partial_svg") as partial:
+            _drive(tracker, 10)
+        self.assertEqual(tracker.count, 10)
+        tokenizer.decode.assert_not_called()
+        partial.assert_not_called()
+
+    def test_snapshotting_is_off_unless_both_tokenizer_and_source_size_are_given(self):
+        cases = {
+            "neither": {},
+            "no_tokenizer": {"source_size": self.SIZE},
+            "no_source_size": {"tokenizer": _fake_tokenizer()},
+        }
+        for name, kwargs in cases.items():
+            with self.subTest(case=name):
+                state = {}
+                tracker = _module().ProgressTracker(MagicMock(), {"progress_state": state}, 4096, **kwargs)
+                with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(f"{MODULE}.partial_svg") as partial:
+                    _drive(tracker, 10)
+                partial.assert_not_called()
+                if "tokenizer" in kwargs:
+                    kwargs["tokenizer"].decode.assert_not_called()
+                self.assertEqual(state, {"step": 1, "total_steps": 4096})
+
+    def test_scores_are_returned_unchanged_while_snapshotting(self):
+        tracker, _ = self._tracker({})
+        scores = torch.arange(10, dtype=torch.float32).unsqueeze(0)
+        before = scores.clone()
+        with patch.object(_module(), "SNAPSHOT_EVERY", 1), patch(f"{MODULE}.partial_svg", return_value="<svg/>"):
+            self.assertIs(tracker(_ids_at(1), scores), scores)
+            self.assertIs(tracker(_ids_at(2), scores), scores)
+        self.assertTrue(torch.equal(scores, before))
+
+
+class ExecuteSnapshotWiringTests(BackendTestCase):
+    """execute() hands the tracker the backend's tokenizer and the upright source size."""
+
+    def setUp(self):
+        super().setUp()
+        self.tokenizer = _fake_tokenizer()
+
+    @staticmethod
+    def _drive_generation(calls):
+        def hook(kwargs):
+            scores = torch.zeros(1, 10)
+            for n in range(1, calls + 1):
+                for processor in kwargs["generation_kwargs"]["logits_processor"]:
+                    processor(_ids_at(n), scores)
+
+        return hook
+
+    def test_live_snapshot_reaches_progress_state_and_the_final_result_is_unchanged(self):
+        state = RecordingState()
+        backend = self._backend(hook=self._drive_generation(10))
+        source = _save(self.tmp / "rot.jpg", (200, 100), fmt="JPEG", exif_orientation=6)  # upright: 100 x 200
+        out = self.tmp / "out" / "rot.svg"
+        with patch.object(_module(), "SNAPSHOT_EVERY", 4), patch(
+            f"{MODULE}.partial_svg", side_effect=["<svg>live-1</svg>", "<svg>live-2</svg>"]
+        ) as partial:
+            result = backend.execute("", {"output_file": str(out), "progress_state": state}, media=[source])
+
+        self.assertEqual(partial.call_count, 2)
+        for call in partial.call_args_list:
+            self.assertEqual(call.args[1:], (100, 200), "source size must be the EXIF-corrected one")
+        self.assertEqual(self.tokenizer.decode.call_args_list[0].args[0], _generated_at(4))
+        self.assertEqual(self.tokenizer.decode.call_args_list[1].args[0], _generated_at(8))
+        self.assertEqual(state.partial_writes, ["<svg>live-1</svg>", "<svg>live-2</svg>"])
+        self.assertEqual(state["partial_svg"], "<svg>live-2</svg>")
+        self.assertEqual(state["total_steps"], 30000)
+
+        self.assertEqual(result, str(out))
+        expected = svgtools.fit_to_source(svgtools.sanitize_svg(svgtools.extract_svg(CANNED)), 100, 200, svgtools.PAD_SIZE)
+        self.assertEqual(out.read_text(encoding="utf-8"), expected)
+
+    def test_snapshot_failures_do_not_fail_the_vectorization(self):
+        state = {}
+        backend = self._backend(hook=self._drive_generation(10))
+        with patch.object(_module(), "SNAPSHOT_EVERY", 4), patch(
+            f"{MODULE}.partial_svg", side_effect=RuntimeError("boom")
+        ):
+            result, out = self._run(backend, size=(40, 30), progress_state=state)
+        self.assertTrue(out.is_file())
+        self.assertEqual(result, str(out))
+        self.assertNotIn("partial_svg", state)
+        self.assertEqual(state["step"], 1)  # PROGRESS_EVERY is 16: only the first write happened in 10 calls
+
+    def test_nothing_is_decoded_when_the_request_has_no_progress_state(self):
+        backend = self._backend(hook=self._drive_generation(10))
+        with patch.object(_module(), "SNAPSHOT_EVERY", 2), patch(f"{MODULE}.partial_svg") as partial:
+            _, out = self._run(backend, size=(40, 30))
+        self.assertTrue(out.is_file())
+        self.tokenizer.decode.assert_not_called()
+        partial.assert_not_called()
+
+
 class FakeClock:
     def __init__(self, now=1000.0):
         self.now = now

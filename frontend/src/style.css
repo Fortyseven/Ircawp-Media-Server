@@ -1672,3 +1672,8 @@ body {
   border-color: var(--amber);
   background: var(--amber-dim);
 }
+
+/* A live drawing is the panel's progress picture; the safelight steps aside. */
+.generating:has(.live-svg) .safelight {
+  display: none;
+}

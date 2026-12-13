@@ -1092,3 +1092,338 @@ describe("App · vectorizing", () => {
         await waitFor(() => expect(vectorizeButton()).toBeTruthy());
     });
 });
+
+describe("App · live SVG preview", () => {
+    const NS = 'xmlns="http://www.w3.org/2000/svg"';
+    const drawing = (key) =>
+        `<svg width="1000" height="600" viewBox="0 205 1024 614.5" ${NS}>` +
+        `<rect data-k="${key}" x="0" y="205" width="10" height="10"/></svg>`;
+    const svgA = drawing("a");
+    const svgB = drawing("b");
+
+    const progress = (extra = {}) => ({
+        n: 1,
+        image_index: 0,
+        step: 42,
+        total_steps: 30000,
+        ...extra,
+    });
+    const livePreview = () => screen.queryByRole("img", { name: "Live preview" });
+    const drawn = (container) =>
+        [
+            ...container.querySelectorAll(
+                '.result-panel .generating [aria-label="Live preview"] [data-k]',
+            ),
+        ].map((el) => el.getAttribute("data-k"));
+    const abort = () => Object.assign(new Error("aborted"), { name: "AbortError" });
+
+    describe("vector job", () => {
+        beforeEach(() => {
+            api.getBackends.mockResolvedValue({
+                default: "qwenimage21",
+                backends: ["unlimitedsvg", "qwenimage21"],
+                capabilities,
+            });
+            localStorage.setItem(
+                "ircawp-media-draft",
+                JSON.stringify({
+                    prompt: "",
+                    images: [{ binId: "src1" }],
+                    settings: { model: "unlimitedsvg" },
+                }),
+            );
+        });
+
+        const vectorizeButton = () =>
+            screen.getByRole("button", { name: /^vectorize$/i });
+
+        it("shows the partial drawing inline in the generating panel next to the token count and indeterminate bar", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+
+            await fireEvent.click(vectorizeButton());
+
+            await waitFor(() => expect(livePreview()).not.toBeNull(), { timeout: 3000 });
+            const panel = utils.container.querySelector(".result-panel .generating");
+            expect(panel.contains(livePreview())).toBe(true);
+            expect(livePreview().querySelector("svg")).not.toBeNull();
+            expect(drawn(utils.container)).toEqual(["a"]);
+            // The rest of the panel is unchanged.
+            expect(screen.getByText(/42 tokens/)).toBeTruthy();
+            expect(panel.textContent).toMatch(/vectorizing…/);
+            const bar = screen.getByRole("progressbar");
+            expect(bar.classList.contains("indeterminate")).toBe(true);
+            expect(bar.hasAttribute("aria-valuenow")).toBe(false);
+
+            inFlight.reject(abort());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        });
+
+        it("replaces the drawing when a later poll carries a different partial_svg", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(drawn(utils.container)).toEqual(["a"]), {
+                timeout: 3000,
+            });
+
+            api.getImageProgress.mockResolvedValue(
+                progress({ step: 77, partial_svg: svgB }),
+            );
+
+            await waitFor(() => expect(drawn(utils.container)).toEqual(["b"]), {
+                timeout: 3000,
+            });
+            expect(screen.getByText(/77 tokens/)).toBeTruthy();
+            expect(screen.getAllByRole("img", { name: "Live preview" })).toHaveLength(1);
+
+            inFlight.reject(abort());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        });
+
+        it("shows no preview until the server sends a partial_svg", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress());
+            const utils = await openApp();
+
+            await fireEvent.click(vectorizeButton());
+
+            await waitFor(() => expect(screen.getByText(/42 tokens/)).toBeTruthy(), {
+                timeout: 3000,
+            });
+            expect(livePreview()).toBeNull();
+            expect(
+                utils.container.querySelector(".result-panel .generating svg"),
+            ).toBeNull();
+
+            inFlight.reject(abort());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        });
+
+        it("keeps the last drawing when a poll omits partial_svg", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(drawn(utils.container)).toEqual(["a"]), {
+                timeout: 3000,
+            });
+
+            // No partial_svg at all: the field is simply absent.
+            api.getImageProgress.mockResolvedValue(progress({ step: 99 }));
+            await waitFor(() => expect(screen.getByText(/99 tokens/)).toBeTruthy(), {
+                timeout: 3000,
+            });
+            expect(drawn(utils.container)).toEqual(["a"]);
+
+            // Still there after another poll has gone by.
+            const calls = api.getImageProgress.mock.calls.length;
+            await waitFor(
+                () =>
+                    expect(api.getImageProgress.mock.calls.length).toBeGreaterThan(calls),
+                { timeout: 3000 },
+            );
+            expect(drawn(utils.container)).toEqual(["a"]);
+
+            // Only a new string replaces it.
+            api.getImageProgress.mockResolvedValue(
+                progress({ step: 120, partial_svg: svgB }),
+            );
+            await waitFor(() => expect(drawn(utils.container)).toEqual(["b"]), {
+                timeout: 3000,
+            });
+
+            inFlight.reject(abort());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        });
+
+        it("drops the preview and shows the result once the job finishes", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(livePreview()).not.toBeNull(), { timeout: 3000 });
+
+            inFlight.resolve({
+                created: 1700000002,
+                data: [
+                    {
+                        svg: "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                        b64_json: "PREVIEW",
+                        width: 64,
+                        height: 48,
+                    },
+                ],
+            });
+
+            await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+            await waitFor(() =>
+                expect(utils.container.querySelector(".result-panel .generating")).toBeNull(),
+            );
+            expect(livePreview()).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+            // The normal result view took its place.
+            expect(utils.container.querySelector(".result-panel .shot")).not.toBeNull();
+            expect(screen.queryByText(/nothing on the tray yet/i)).toBeNull();
+        });
+
+        it("leaves no preview behind when the job fails", async () => {
+            const inFlight = deferred();
+            api.createVectorization.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(livePreview()).not.toBeNull(), { timeout: 3000 });
+
+            inFlight.reject(new Error("model ran out of memory"));
+
+            expect((await screen.findByRole("alert")).textContent).toMatch(/out of memory/);
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+            expect(livePreview()).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+            expect(db.addGeneration).not.toHaveBeenCalled();
+        });
+
+        it("leaves no preview behind when the job is cancelled", async () => {
+            api.createVectorization.mockImplementation(
+                (_params, signal) =>
+                    new Promise((_, reject) =>
+                        signal.addEventListener("abort", () => reject(abort())),
+                    ),
+            );
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(livePreview()).not.toBeNull(), { timeout: 3000 });
+
+            await fireEvent.keyDown(window, { key: "Escape" });
+
+            await waitFor(() => expect(api.cancelImage).toHaveBeenCalled());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+            expect(livePreview()).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+            expect(db.addGeneration).not.toHaveBeenCalled();
+            expect(screen.queryByRole("alert")).toBeNull();
+        });
+
+        it("starts a new vector job without the previous job's drawing", async () => {
+            const first = deferred();
+            api.createVectorization.mockReturnValueOnce(first.promise);
+            api.getImageProgress.mockResolvedValue(progress({ partial_svg: svgA }));
+            const utils = await openApp();
+            await fireEvent.click(vectorizeButton());
+            await waitFor(() => expect(drawn(utils.container)).toEqual(["a"]), {
+                timeout: 3000,
+            });
+            first.reject(new Error("first job failed"));
+            await screen.findByRole("alert");
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+
+            // Second job: the server has not drawn anything yet.
+            const second = deferred();
+            api.createVectorization.mockReturnValueOnce(second.promise);
+            api.getImageProgress.mockResolvedValue(progress({ step: 5 }));
+            await fireEvent.click(vectorizeButton());
+
+            // Not even for a moment, before the first poll of the new job.
+            expect(utils.container.querySelector(".result-panel .generating")).not.toBeNull();
+            expect(livePreview()).toBeNull();
+            await waitFor(() => expect(screen.getByText(/5 tokens/)).toBeTruthy(), {
+                timeout: 3000,
+            });
+            expect(livePreview()).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+
+            second.reject(abort());
+            await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        });
+    });
+
+    describe("other kinds", () => {
+        it("ignores partial_svg while upscaling", async () => {
+            api.getBackends.mockResolvedValue({
+                default: "qwenimage21",
+                backends: ["kandinskyimagesr", "qwenimage21"],
+                capabilities,
+            });
+            localStorage.setItem(
+                "ircawp-media-draft",
+                JSON.stringify({
+                    prompt: "",
+                    images: [{ binId: "src1" }],
+                    settings: { model: "kandinskyimagesr", upscaleFactor: 2 },
+                }),
+            );
+            const inFlight = deferred();
+            api.createUpscale.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue({
+                n: 1,
+                image_index: 0,
+                step: 3,
+                total_steps: 6,
+                partial_svg: svgA,
+            });
+            const utils = await openApp();
+
+            await fireEvent.click(screen.getByRole("button", { name: /^upscale$/i }));
+
+            await waitFor(() => expect(screen.getByText(/3\/6 tiles/)).toBeTruthy(), {
+                timeout: 3000,
+            });
+            expect(livePreview()).toBeNull();
+            expect(
+                utils.container.querySelector(".result-panel .generating svg"),
+            ).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+
+            inFlight.reject(abort());
+            await waitFor(() =>
+                expect(screen.getByRole("button", { name: /^upscale$/i })).toBeTruthy(),
+            );
+        });
+
+        it("ignores partial_svg while generating an image", async () => {
+            const inFlight = deferred();
+            api.createImage.mockReturnValue(inFlight.promise);
+            api.getImageProgress.mockResolvedValue({
+                n: 1,
+                image_index: 0,
+                step: 10,
+                total_steps: 20,
+                partial_svg: svgA,
+            });
+            const utils = await openApp();
+            await fireEvent.input(screen.getByPlaceholderText(/prompt here/i), {
+                target: { value: "a fox" },
+            });
+
+            await fireEvent.click(screen.getByRole("button", { name: /^generate$/i }));
+
+            // 10/20 steps -> 50%: the poll has landed once the bar says so.
+            await waitFor(
+                () =>
+                    expect(screen.getByRole("progressbar").getAttribute("aria-valuenow")).toBe(
+                        "50",
+                    ),
+                { timeout: 3000 },
+            );
+            expect(livePreview()).toBeNull();
+            expect(
+                utils.container.querySelector(".result-panel .generating svg"),
+            ).toBeNull();
+            expect(utils.container.querySelector("[data-k]")).toBeNull();
+
+            inFlight.reject(abort());
+            await waitFor(() =>
+                expect(screen.getByRole("button", { name: /^generate$/i })).toBeTruthy(),
+            );
+        });
+    });
+});

@@ -2,6 +2,7 @@
     import { onMount } from "svelte";
     import PromptForm from "./components/PromptForm.svelte";
     import ResultGrid from "./components/ResultGrid.svelte";
+    import LiveSvg from "./components/LiveSvg.svelte";
     import History from "./components/History.svelte";
     import MediaBin from "./components/MediaBin.svelte";
     import {
@@ -49,6 +50,9 @@
     // What the backend is doing right now (e.g. "encoding prompt"); empty if it doesn't say.
     let progressPhase = $state("");
     let progressTimer = null;
+    // The vectorizer's partial drawing (an svg string) while a vector job
+    // runs; null before the first one and whenever no vector job is running.
+    let livePartial = $state(null);
     let requestController = null;
     let activeRequestId = null;
     // Which kind of generation is running ("image", "video", "audio",
@@ -115,6 +119,11 @@
             if (kind === "vector") {
                 // The VLM streams tokens; the total is unknown.
                 progressPhase = p.step > 0 ? `${p.step} tokens` : "";
+                // An absent field keeps the previous drawing. A poll that
+                // lands after the job ended must not bring one back.
+                if (typeof p.partial_svg === "string" && progressTimer !== null) {
+                    livePartial = p.partial_svg;
+                }
                 return;
             }
             progressPhase = typeof p.phase === "string" ? p.phase : "";
@@ -169,6 +178,7 @@
         progressPercent = 0;
         progressPhase = "";
         elapsedSeconds = 0;
+        livePartial = null;
         generationStartedAt = Date.now();
         progressTimer = setInterval(() => pollProgress(requestId, kind), 400);
     }
@@ -176,6 +186,7 @@
     function stopProgressPolling() {
         clearInterval(progressTimer);
         progressTimer = null;
+        livePartial = null;
     }
 
     async function handleGenerate(params) {
@@ -536,6 +547,9 @@
                             class="safelight"
                             aria-hidden="true"
                         ></div>
+                        {#if activeKind === "vector" && !isRevising}
+                            <LiveSvg svg={livePartial} />
+                        {/if}
                         <p class="mono">
                             {isRevising
                                 ? "revising…"

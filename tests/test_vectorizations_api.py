@@ -646,6 +646,23 @@ class VectorizationsApiTests(unittest.TestCase):
         self.assertEqual(client.post("/images/cancellations/vec-live").status_code, 404)
         self._assert_released_and_cleaned("vec-live")
 
+    def test_progress_endpoint_returns_the_live_partial_svg_verbatim(self):
+        """Regression guard (expected to pass already): the progress route spreads the whole
+        registered state, so a backend-published `partial_svg` reaches the client untouched."""
+        client = self._client()
+        partial = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>'
+        state = main._register_progress("vec-partial", 1)
+        self.addCleanup(main._unregister_progress, "vec-partial")
+        state.update(step=48, total_steps=30000, partial_svg=partial)
+
+        response = client.get("/images/progress/vec-partial")
+        self.assertEqual(response.status_code, 200)
+        body = response.json()
+        self.assertEqual(body["request_id"], "vec-partial")
+        self.assertEqual(body["step"], 48)
+        self.assertEqual(body["total_steps"], 30000)
+        self.assertEqual(body["partial_svg"], partial)
+
 
 if __name__ == "__main__":
     unittest.main()

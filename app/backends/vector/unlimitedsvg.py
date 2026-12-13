@@ -7,6 +7,7 @@ PATCHES.md); weights are a local bundle in `models/unlimited-svg`. The model dra
 extracts the SVG, makes it safe to serve and crops it back to the source aspect ratio.
 """
 
+import logging
 import math
 import tempfile
 import time
@@ -23,7 +24,9 @@ from . import (
     DEFAULT_TEMPERATURE,
     VectorizationFailed,
 )
-from .svgtools import PAD_SIZE, extract_svg, fit_to_source, prepare_input, sanitize_svg
+from .svgtools import PAD_SIZE, extract_svg, fit_to_source, partial_svg, prepare_input, sanitize_svg
+
+log = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_MODEL_DIR = PROJECT_ROOT / "models" / "unlimited-svg"
@@ -32,6 +35,7 @@ PROMPT = "<image> SVG:"
 MIN_NEW_TOKENS = 256
 MAX_NEW_TOKENS = DEFAULT_MAX_NEW_TOKENS  # the model README's budget; long drawings really use it
 PROGRESS_EVERY = 16  # tokens between progress updates (the first token always reports)
+SNAPSHOT_EVERY = 32  # tokens between live-preview SVG snapshots (decoding the text so far is not free)
 
 
 def _max_new_tokens(name: str, value) -> int:
@@ -53,22 +57,50 @@ def _max_seconds(name: str, value) -> float:
 
 
 class ProgressTracker(LogitsProcessor):
-    """Counts generated tokens, reports progress and observes cancellation. Never edits scores."""
+    """Counts generated tokens, reports progress and observes cancellation. Never edits scores.
 
-    def __init__(self, backend: MediaBackend, config: dict, max_new_tokens: int):
+    Every `SNAPSHOT_EVERY` tokens it also decodes what has been generated so far and
+    publishes the drawable part as `progress_state["partial_svg"]` (sanitized, closed,
+    cropped to the source aspect ratio; absent until something is drawable). The shared
+    progress endpoint serves it, which powers the web UI's live preview. Snapshots need
+    both `tokenizer` and `source_size` (width, height); a failing snapshot is skipped and
+    never affects generation.
+    """
+
+    def __init__(self, backend: MediaBackend, config: dict, max_new_tokens: int, tokenizer=None, source_size=None):
         self.backend = backend
         self.config = config
         self.max_new_tokens = max_new_tokens
+        self.tokenizer = tokenizer
+        self.source_size = source_size
         self.count = 0
+        self.prompt_len = None
+        self.last_svg = None
 
     def __call__(self, input_ids, scores):
         self.count += 1
         self.backend.raise_if_cancelled(self.config)
+        if self.prompt_len is None:
+            self.prompt_len = input_ids.shape[-1]  # the first call sees only the prompt
         progress_state = self.config.get("progress_state")
-        if progress_state is not None and (self.count == 1 or self.count % PROGRESS_EVERY == 0):
-            progress_state["step"] = self.count
-            progress_state["total_steps"] = self.max_new_tokens
+        if progress_state is not None:
+            if self.count == 1 or self.count % PROGRESS_EVERY == 0:
+                progress_state["step"] = self.count
+                progress_state["total_steps"] = self.max_new_tokens
+            if self.count % SNAPSHOT_EVERY == 0 and self.tokenizer is not None and self.source_size is not None:
+                self._publish_snapshot(progress_state, input_ids)
         return scores
+
+    def _publish_snapshot(self, progress_state: dict, input_ids) -> None:
+        try:
+            ids = input_ids[0, self.prompt_len:].tolist()
+            text = self.tokenizer.decode(ids, skip_special_tokens=True)
+            svg = partial_svg(text, *self.source_size)
+            if svg is not None and svg != self.last_svg:
+                progress_state["partial_svg"] = svg
+                self.last_svg = svg
+        except Exception:
+            log.debug("live SVG snapshot skipped", exc_info=True)
 
 
 class TimeLimit(StoppingCriteria):
@@ -139,7 +171,9 @@ class unlimitedsvg(MediaBackend):
             width, height = upright.size
             padded = prepare_input(upright, PAD_SIZE)
 
-        tracker = ProgressTracker(self, config, max_new_tokens)
+        tracker = ProgressTracker(
+            self, config, max_new_tokens, tokenizer=self.tokenizer, source_size=(width, height)
+        )
         generation_kwargs = {"max_new_tokens": max_new_tokens, "do_sample": False}
         if temperature > 0:
             generation_kwargs.update(do_sample=True, temperature=temperature)

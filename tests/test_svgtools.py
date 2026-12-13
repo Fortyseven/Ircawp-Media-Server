@@ -946,5 +946,512 @@ class HardeningTests(unittest.TestCase):
                     call()
 
 
+
+# ---- live preview of a half-written SVG -------------------------------------------------
+# `close_partial_svg` / `partial_svg` are looked up on the module (not imported by name) so
+# that, until they exist, only these tests fail rather than the whole file.
+
+
+def _cps(raw):
+    return svgtools.close_partial_svg(raw)
+
+
+def _element_count(text):
+    return len(list(ET.fromstring(text).iter()))
+
+
+# Realistic model output: nested groups, defs/gradient, paths, text, self-closing tags, a
+# comment, an attribute containing `>` (and one containing `<`), entities, CDATA style.
+REALISTIC_BODY = (
+    '<!-- background -->'
+    '<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1">'
+    '<stop offset="0" stop-color="#f00"/><stop offset="1" stop-color="#00f"/>'
+    '</linearGradient><style><![CDATA[ .a > .b { fill: red } ]]></style></defs>\n'
+    '<rect id="bg" width="100%" height="100%" fill="url(#g1)"/>\n'
+    '<g id="layer1" data-x="a>b" transform="translate(1 2)">\n'
+    '  <g id="inner" data-y=\'c&lt;d>e\'>\n'
+    '    <path d="M10 10 L20 20 L30 10 Z" fill="#123456" stroke="#000" stroke-width="2"/>\n'
+    '    <circle cx="5" cy="5" r="3" />\n'
+    '  </g>\n'
+    '  <?note drawing order?>\n'
+    '  <text x="1" y="2">Fish &amp; Chips &#169; &#x41; done</text>\n'
+    '</g>\n'
+    '<ellipse cx="50" cy="50" rx="10" ry="5"/>\n'
+)
+REALISTIC_SVG = _doc(REALISTIC_BODY, 'viewBox="0 0 1024 1024" data-root="1>0"')
+REALISTIC_RAW = "Here is the vector:\n```svg\n" + REALISTIC_SVG + "\n```\nHope that helps."
+SINGLE_QUOTED_SVG = (
+    f"<svg xmlns='{SVG_NS}' viewBox='0 0 100 100' data-q='it\"s > fine'>"
+    "<g id='a' data-z=\"x'&lt;y>\"><rect width='5' height='5'/><text>t &lt; u &amp; v</text></g>"
+    "<path d='M0 0 L5 5'/></svg>"
+)
+
+
+class ClosePartialSvgExactTests(unittest.TestCase):
+    def assertCloses(self, raw, expected):
+        self.assertEqual(_cps(raw), expected, raw)
+
+    def test_returns_a_string_or_none(self):
+        self.assertIsInstance(_cps("<svg><g/>"), str)
+        self.assertIsNone(_cps("nothing here"))
+
+    # -- nothing drawable yet ---------------------------------------------------------
+    def test_no_svg_start_tag_returns_none(self):
+        for raw in ["", "   \n", "Sure, here you go:", "```svg\n", "<sv", "<s", "<", "<g><path/></g>",
+                    "<svgx><g/></svgx>", "no tags at all"]:
+            with self.subTest(raw=raw):
+                self.assertIsNone(_cps(raw))
+
+    def test_incomplete_root_start_tag_returns_none(self):
+        for raw in [
+            "<svg",
+            "<svg ",
+            "<svg xmlns",
+            '<svg xmlns="http://www.w3.org/2000/svg"',
+            '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1',
+            '<svg viewBox="0 0 10 10" data-x="a>',          # `>` inside an open quote
+            "<svg data-x='a>b",                             # same, single quotes
+            "<svg data-x='a>b'",                            # quote closed, tag not
+            "Intro\n```svg\n<svg width=",
+        ]:
+            with self.subTest(raw=raw):
+                self.assertIsNone(_cps(raw))
+
+    def test_bare_complete_root_start_tag_is_closed(self):
+        self.assertCloses("<svg>", "<svg></svg>")
+        self.assertCloses('<svg viewBox="0 0 1 1">', '<svg viewBox="0 0 1 1"></svg>')
+
+    def test_quoted_gt_in_root_start_tag_does_not_end_the_tag(self):
+        self.assertCloses('<svg data-x="a>b">', '<svg data-x="a>b"></svg>')
+        self.assertCloses("<svg data-x='a<b>c'>", "<svg data-x='a<b>c'></svg>")
+
+    def test_prose_and_fences_before_the_svg_are_dropped(self):
+        self.assertCloses("Sure!\n```svg\n<svg><g/>", "<svg><g/></svg>")
+        self.assertCloses("<?xml version='1.0'?>\n<svg><g/>", "<svg><g/></svg>")
+
+    def test_svg_start_tag_is_found_case_insensitively(self):
+        self.assertCloses("<SVG><G>", "<SVG><G></G></SVG>")
+        self.assertCloses("<SVG><G/></SVG>junk", "<SVG><G/></SVG>")
+
+    def test_prefixed_element_names_are_closed_with_the_same_prefix(self):
+        raw = f'<svg:svg xmlns:svg="{SVG_NS}"><svg:g><svg:rect/>'
+        self.assertCloses(raw, raw + "</svg:g></svg:svg>")
+
+    # -- cutting at the last complete token -------------------------------------------
+    def test_open_elements_are_closed_in_reverse_order(self):
+        self.assertCloses("<svg><g><g><path d='M0 0'/>", "<svg><g><g><path d='M0 0'/></g></g></svg>")
+        self.assertCloses("<svg><g><defs>", "<svg><g><defs></defs></g></svg>")
+
+    def test_self_closing_tags_are_not_pushed_on_the_stack(self):
+        self.assertCloses("<svg><rect/><circle r='1' /><g/>", "<svg><rect/><circle r='1' /><g/></svg>")
+
+    def test_trailing_incomplete_start_tag_is_dropped(self):
+        for tail in ['<path d="M0 0 L1', "<circ", "<", "<path", '<path d="M0 0"', '<path d="M0 0" /',
+                     "<path d='a>b", '<g data-x="a>b']:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><g><rect/>{tail}", "<svg><g><rect/></g></svg>")
+
+    def test_trailing_incomplete_end_tag_is_dropped(self):
+        for tail in ["</", "</g", "</g "]:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><g><rect/>{tail}", "<svg><g><rect/></g></svg>")
+
+    def test_complete_end_tag_is_kept_and_pops_the_stack(self):
+        self.assertCloses("<svg><g><rect/></g>", "<svg><g><rect/></g></svg>")
+        self.assertCloses("<svg><g><rect/></g >", "<svg><g><rect/></g ></svg>")
+
+    def test_trailing_incomplete_comment_is_dropped(self):
+        for tail in ["<!", "<!-", "<!--", "<!-- foo", "<!-- foo -", "<!-- foo --", "<!-- <g> not a tag >"]:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><g>{tail}", "<svg><g></g></svg>")
+
+    def test_complete_comment_is_kept_verbatim_even_if_it_contains_markup(self):
+        self.assertCloses("<svg><!-- a <g> b --><rect/>", "<svg><!-- a <g> b --><rect/></svg>")
+        self.assertCloses("<svg><g><!-- </svg> -->", "<svg><g><!-- </svg> --></g></svg>")
+
+    def test_trailing_incomplete_cdata_is_dropped_and_complete_cdata_kept(self):
+        for tail in ["<![CDATA[", "<![CDATA[ .a > .b {", "<![CDATA[ x ]", "<![CDATA[ x ]]"]:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><style>{tail}", "<svg><style></style></svg>")
+        self.assertCloses("<svg><style><![CDATA[ .a > .b ]]>", "<svg><style><![CDATA[ .a > .b ]]></style></svg>")
+
+    def test_cdata_content_that_looks_like_tags_is_not_tokenised(self):
+        raw = "<svg><style><![CDATA[ </style></svg> <g> ]]><rect/>"
+        self.assertCloses(raw, raw + "</style></svg>")
+
+    def test_trailing_incomplete_processing_instruction_is_dropped(self):
+        for tail in ["<?", "<?note", "<?note drawing ?"]:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><g>{tail}", "<svg><g></g></svg>")
+        self.assertCloses("<svg><?note x?><g>", "<svg><?note x?><g></g></svg>")
+
+    def test_quoted_gt_and_lt_inside_attributes_do_not_split_tags(self):
+        self.assertCloses('<svg><g data-x="a>b"><path d="M', '<svg><g data-x="a>b"></g></svg>')
+        self.assertCloses("<svg><g data-x='a<b>c'><rect/>", "<svg><g data-x='a<b>c'><rect/></g></svg>")
+        self.assertCloses("""<svg><g a="it's" b='say "hi"'>""", """<svg><g a="it's" b='say "hi"'></g></svg>""")
+        self.assertCloses('<svg><g data-x="a>', "<svg></svg>")
+        self.assertCloses('<svg><rect data-x="/>"/>', '<svg><rect data-x="/>"/></svg>')
+
+    # -- text -------------------------------------------------------------------------
+    def test_trailing_partial_text_is_kept(self):
+        self.assertCloses("<svg><text>SUMM", "<svg><text>SUMM</text></svg>")
+        self.assertCloses("<svg><text>one <tspan>two", "<svg><text>one <tspan>two</tspan></text></svg>")
+        self.assertCloses("<svg><text>a > b", "<svg><text>a > b</text></svg>")
+
+    def test_trailing_whitespace_text_is_kept(self):
+        self.assertCloses("<svg>\n  ", "<svg>\n  </svg>")
+
+    def test_dangling_entity_fragment_at_the_end_is_dropped(self):
+        for tail in ["&", "&a", "&am", "&amp", "&#", "&#1", "&#169", "&#x", "&#x4", "&lt"]:
+            with self.subTest(tail=tail):
+                self.assertCloses(f"<svg><text>a {tail}", "<svg><text>a </text></svg>")
+
+    def test_complete_entities_at_the_end_are_kept(self):
+        for entity in ["&amp;", "&lt;", "&gt;", "&quot;", "&apos;", "&#169;", "&#x41;"]:
+            with self.subTest(entity=entity):
+                self.assertCloses(f"<svg><text>a {entity}", f"<svg><text>a {entity}</text></svg>")
+
+    def test_only_the_dangling_fragment_is_dropped(self):
+        self.assertCloses("<svg><text>a &amp; b &am", "<svg><text>a &amp; b </text></svg>")
+        self.assertCloses("<svg><text>x&amp;&#x41", "<svg><text>x&amp;</text></svg>")
+
+    def test_text_cut_before_a_tag_keeps_the_text_but_not_the_tag(self):
+        self.assertCloses("<svg><text>hi</te", "<svg><text>hi</text></svg>")
+        self.assertCloses("<svg><text>hi <tsp", "<svg><text>hi </text></svg>")
+
+    # -- the root close ---------------------------------------------------------------
+    def test_complete_document_is_returned_unchanged(self):
+        self.assertCloses(REALISTIC_SVG, REALISTIC_SVG)
+        self.assertCloses(SINGLE_QUOTED_SVG, SINGLE_QUOTED_SVG)
+
+    def test_everything_after_the_root_close_is_dropped(self):
+        self.assertCloses("<svg><g/></svg>\n```\nHope that helps.", "<svg><g/></svg>")
+        self.assertCloses("<svg><g/></svg><svg><rect/></svg>", "<svg><g/></svg>")
+        self.assertCloses("<svg><g/></svg><svg><rect/>", "<svg><g/></svg>")
+        self.assertCloses("<svg><g/></svg>   <!-- x -->", "<svg><g/></svg>")
+
+    def test_realistic_document_wrapped_in_prose_is_extracted_verbatim(self):
+        self.assertCloses(REALISTIC_RAW, REALISTIC_SVG)
+
+    def test_root_close_with_whitespace_before_gt_counts(self):
+        self.assertCloses("<svg><g/></svg >trailing", "<svg><g/></svg >")
+
+    # -- stray / mismatched end tags --------------------------------------------------
+    def test_mismatched_end_tag_ends_the_usable_content(self):
+        self.assertCloses("<svg><g></path><rect/></svg>", "<svg><g></g></svg>")
+        self.assertCloses("<svg><g><rect/></defs><circle/>", "<svg><g><rect/></g></svg>")
+        self.assertCloses("<svg><g><g><rect/></x>", "<svg><g><g><rect/></g></g></svg>")
+
+    def test_stray_end_tag_at_root_level_ends_the_usable_content(self):
+        self.assertCloses("<svg></g><rect/>", "<svg></svg>")
+        self.assertCloses("<svg><rect/></g>", "<svg><rect/></svg>")
+
+    def test_end_tag_match_is_case_sensitive_like_xml(self):
+        self.assertCloses("<svg><g><rect/></G><circle/>", "<svg><g><rect/></g></svg>")
+
+    def test_stray_end_tag_text_after_it_is_not_kept(self):
+        self.assertCloses("<svg><text>ab</tspan>cd", "<svg><text>ab</text></svg>")
+
+
+class ClosePartialSvgPropertyTests(unittest.TestCase):
+    DOCS = {
+        "realistic": REALISTIC_RAW,
+        "realistic_bare": REALISTIC_SVG,
+        "single_quoted": SINGLE_QUOTED_SVG,
+        "prefixed": (
+            f'<svg:svg xmlns:svg="{SVG_NS}" viewBox="0 0 9 9"><svg:g id="a"><svg:rect width="1" height="1"/>'
+            "<svg:text>hi &amp; bye</svg:text></svg:g></svg:svg>"
+        ),
+    }
+
+    def _check_every_prefix(self, name, raw):
+        previous = 0
+        for n in range(len(raw) + 1):
+            prefix = raw[:n]
+            with self.subTest(doc=name, prefix_len=n):
+                out = _cps(prefix)
+                if out is None:
+                    count = 0
+                else:
+                    self.assertIsInstance(out, str)
+                    try:
+                        count = _element_count(out)
+                    except ET.ParseError as exc:
+                        self.fail(f"result does not parse ({exc}) for prefix {prefix[-60:]!r} -> {out[-80:]!r}")
+                self.assertGreaterEqual(count, previous, f"element count shrank at prefix {n}")
+                previous = count
+        return previous
+
+    def test_every_prefix_is_none_or_wellformed_and_element_count_never_decreases(self):
+        for name, raw in self.DOCS.items():
+            final = self._check_every_prefix(name, raw)
+            self.assertEqual(final, _element_count(_cps(raw)))
+
+    def test_final_count_matches_the_complete_document(self):
+        self.assertEqual(_element_count(_cps(REALISTIC_RAW)), _element_count(REALISTIC_SVG))
+        self.assertGreater(_element_count(REALISTIC_SVG), 10)
+
+    def test_nothing_before_the_root_start_tag_is_complete_is_drawable(self):
+        start = REALISTIC_RAW.index("<svg")
+        marker = 'data-root="1>0">'  # the first `>` after data-root sits inside the quotes
+        end = REALISTIC_RAW.index(marker, start) + len(marker)
+        for n in range(end):
+            with self.subTest(prefix_len=n):
+                self.assertIsNone(_cps(REALISTIC_RAW[:n]))
+        self.assertIsNotNone(_cps(REALISTIC_RAW[:end]))
+
+    def test_output_is_a_verbatim_slice_of_the_input_followed_only_by_end_tags(self):
+        start = REALISTIC_RAW.index("<svg")
+        for n in range(start, len(REALISTIC_RAW) + 1, 7):
+            with self.subTest(prefix_len=n):
+                out = _cps(REALISTIC_RAW[:n])
+                if out is None:
+                    continue
+                seen = REALISTIC_RAW[start:n]
+                candidate, ok = out, seen.startswith(out)
+                while not ok:
+                    match = re.search(r"</[\w:.-]+>$", candidate)
+                    self.assertIsNotNone(match, f"output is not input + end tags: {out[-80:]!r}")
+                    candidate = candidate[: match.start()]
+                    ok = seen.startswith(candidate)
+
+    def test_never_raises_on_random_truncations_and_garbage(self):
+        import random
+
+        rng = random.Random(20240607)
+        docs = list(self.DOCS.values())
+        for _ in range(200):
+            doc = rng.choice(docs)
+            raw = doc[: rng.randrange(len(doc) + 1)]
+            with self.subTest(kind="truncation", raw=raw[-40:]):
+                out = _cps(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+                if out is not None:
+                    ET.fromstring(out)  # truncations of valid documents always parse
+        alphabet = list("<>/!-?[]\"'&=;: \n\t#") + ["svg", "<svg", "</svg>", "<g>", "</g>", "<!--", "-->",
+                                                   "<![CDATA[", "]]>", "<?", "?>", "&amp;", "&#", "x", "é"]
+        for _ in range(300):
+            raw = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 60)))
+            if rng.random() < 0.6:
+                raw = "<svg " + raw
+            with self.subTest(kind="garbage", raw=raw):
+                out = _cps(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+
+    def test_never_raises_on_odd_inputs(self):
+        for raw in ["\x00", "<svg\x00>", "<svg>" + "\x00" * 5, "<svg>\ud800", "<svg>" + "<" * 1000,
+                    "<svg>" + "</" * 1000, "<svg>" + "&" * 1000, "<svg " + 'a="' * 500,
+                    "<svg>" + "<!--" * 500, "<svg>" + "<![CDATA[" * 500]:
+            with self.subTest(raw=raw[:30]):
+                out = _cps(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+
+    def test_very_deep_nesting_does_not_hit_the_recursion_limit(self):
+        depth = 5000
+        out = _cps(_doc("<g>" * depth))
+        self.assertIsInstance(out, str)
+        self.assertEqual(out.count("</g>"), depth)
+        self.assertTrue(out.endswith("</g></svg>"))
+
+    def test_large_input_is_handled_in_reasonable_time(self):
+        import time
+
+        raw = _doc('<path d="M0 0 L1 1"/>' * 20000)[:-3]
+        started = time.monotonic()
+        out = _cps(raw)
+        self.assertLess(time.monotonic() - started, 5.0)
+        self.assertTrue(out.endswith("</svg>"))
+        self.assertEqual(_element_count(out), 20001)
+
+
+class PartialSvgTests(unittest.TestCase):
+    SOURCE = (1000, 600)
+
+    def _partial(self, raw, source=None):
+        return svgtools.partial_svg(raw, *(source or self.SOURCE))
+
+    def _viewbox_of(self, out):
+        return _viewbox(out)
+
+    def test_returns_none_when_nothing_is_drawable_yet(self):
+        for raw in ["", "Let me think about this", "<svg", '<svg viewBox="0 0 1024 1024" ', "```svg\n<svg xmlns="]:
+            with self.subTest(raw=raw):
+                self.assertIsNone(self._partial(raw))
+
+    def test_truncated_document_becomes_a_cropped_wellformed_preview(self):
+        raw = _doc(
+            '<rect width="100%" height="100%" fill="#fff"/><g id="art"><path d="M10 10 L20 20" fill="red"/>'
+            '<circle cx="5" cy="5" r="2"/><path d="M1 1 L9',
+            'viewBox="0 0 1024 1024"',
+        )
+        out = self._partial(raw)
+        self.assertIsInstance(out, str)
+        root = ET.fromstring(out)
+        self.assertEqual(root.tag, _q("svg"))
+        self.assertEqual(len(_find_by_local(root, "path")), 1)
+        self.assertEqual(len(_find_by_local(root, "circle")), 1)
+        self.assertEqual(len(_find_by_local(root, "rect")), 1)
+        self.assertNotIn("ns0:", out)
+
+    def test_root_gets_the_cropped_viewbox_and_source_size(self):
+        raw = _doc('<rect width="10" height="10"/><g><path d="M0 0 L5', 'viewBox="0 0 1024 1024"')
+        out = self._partial(raw, (1000, 600))
+        root = ET.fromstring(out)
+        self.assertEqual((root.get("width"), root.get("height")), ("1000", "600"))
+        expected = _expected_viewbox(1000, 600)
+        actual = self._viewbox_of(out)
+        self.assertEqual(len(actual), 4)
+        for got, want in zip(actual, expected):
+            self.assertAlmostEqual(got, want, delta=0.001)
+        vx, vy, vw, vh = actual
+        self.assertEqual((vx, vw), (0, 1024))
+        self.assertAlmostEqual(vy, 205, delta=1)
+        self.assertAlmostEqual(vh, 614, delta=1)
+
+    def test_portrait_source_crops_horizontally(self):
+        raw = _doc('<rect width="10" height="10"/><g>', 'viewBox="0 0 1024 1024"')
+        vx, vy, vw, vh = self._viewbox_of(self._partial(raw, (600, 1000)))
+        self.assertEqual((vy, vh), (0, 1024))
+        self.assertGreater(vx, 0)
+        self.assertLess(vw, 1024)
+
+    def test_equals_the_manual_pipeline(self):
+        raw = "Sure:\n```svg\n" + _doc(
+            '<g id="a" onclick="x()"><path d="M0 0" fill="url(https://e.example/x)"/><text>Fish &amp; Ch',
+            'viewBox="0 0 1024 1024"',
+        )
+        expected = fit_to_source(sanitize_svg(svgtools.close_partial_svg(raw)), 1000, 600)
+        self.assertEqual(self._partial(raw), expected)
+
+    def test_complete_document_equals_the_full_pipeline(self):
+        svg = _doc(REALISTIC_BODY, 'viewBox="0 0 1024 1024"')
+        self.assertEqual(
+            self._partial("prefix " + svg + " suffix"),
+            fit_to_source(sanitize_svg(svg), 1000, 600),
+        )
+
+    def test_active_content_is_sanitised_exactly_like_sanitize_svg(self):
+        raw = _doc(
+            '<script>alert(1)</script>'
+            '<g id="wrap" onclick="alert(2)" onmouseover="alert(3)">'
+            '<rect id="keep" width="1" height="1" onload="alert(4)"/>'
+            '<use id="u1" href="https://evil.example/s.svg#a"/>'
+            '<use id="u2" xlink:href="javascript:alert(5)"/>'
+            '<image id="img" href="https://evil.example/p.png"/>'
+            '<foreignObject><div>payload</div></foreignObject>'
+            '<path id="p" d="M0 0 L1 1" fill="url(https://evil.example/f)"/>'
+            '<circle id="cut" cx="1" cy="1" r="',
+            'viewBox="0 0 1024 1024" onload="alert(6)"',
+        )
+        out = self._partial(raw)
+        self.assertIsInstance(out, str)
+        for needle in ["script", "alert", "evil.example", "javascript", "foreignObject", "payload", "<image"]:
+            self.assertNotIn(needle, out, needle)
+        root = ET.fromstring(out)
+        for _elem, name, _value in _all_attrs(root):
+            self.assertFalse(_local(name).lower().startswith("on"), name)
+            self.assertNotIn("evil.example", _value)
+            self.assertNotIn("javascript", _value)
+        self.assertEqual([e.get("id") for e in _find_by_local(root, "rect")], ["keep"])
+        self.assertEqual(_find_by_local(root, "circle"), [])  # the cut-off tag never made it in
+        # ... and it is the same thing sanitize_svg produces on the closed document.
+        closed = svgtools.close_partial_svg(raw)
+        self.assertEqual(out, fit_to_source(sanitize_svg(closed), 1000, 600))
+
+    def test_script_that_is_still_being_written_is_not_leaked(self):
+        raw = _doc('<rect width="1" height="1"/><script>alert(document.coo', 'viewBox="0 0 1024 1024"')
+        out = self._partial(raw)
+        self.assertIsInstance(out, str)
+        self.assertNotIn("alert", out)
+        self.assertNotIn("script", out)
+        self.assertEqual(len(_find_by_local(ET.fromstring(out), "rect")), 1)
+
+    def test_doctype_and_entity_content_is_rejected(self):
+        for raw in [
+            f'<!DOCTYPE svg [<!ENTITY x "y">]><svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><text>&x;</text></svg>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><!DOCTYPE svg><rect/>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><!ENTITY x "y"><text>&x;</text></svg>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><!ENTITY x SYSTEM "file:///etc/passwd"><text>&x;',
+        ]:
+            with self.subTest(raw=raw[:70]):
+                self.assertIsNone(self._partial(raw))
+
+    def test_deeply_nested_garbage_returns_none_instead_of_recursion_error(self):
+        depth = 5000
+        for raw in [
+            _doc("<g>" * depth, 'viewBox="0 0 1024 1024"')[: -len("</svg>")],   # still open
+            _doc("<g>" * depth + "</g>" * depth, 'viewBox="0 0 1024 1024"'),     # complete
+            _doc("<g>" * depth + "<rect/>", 'viewBox="0 0 1024 1024"'),
+        ]:
+            with self.subTest(raw=raw[-30:]):
+                self.assertIsNone(self._partial(raw))
+
+    def test_root_without_a_usable_canvas_returns_none(self):
+        for raw in [
+            f'<svg xmlns="{SVG_NS}"><rect width="1" height="1"/>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 0 0"><rect/>',
+            f'<svg xmlns="{SVG_NS}" viewBox="nonsense"><rect/>',
+            f'<svg xmlns="{SVG_NS}" width="100%" height="100%"><rect/>',
+        ]:
+            with self.subTest(raw=raw):
+                self.assertIsNone(self._partial(raw))
+
+    def test_non_svg_prefixed_root_never_raises(self):
+        # A start tag that matches `<svg` by \b but is not an SVG-namespace root.
+        for raw in ['<svg:rect xmlns:svg="urn:x" viewBox="0 0 1 1"><svg:g>', '<svg-extra viewBox="0 0 1 1">']:
+            with self.subTest(raw=raw):
+                out = self._partial(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+
+    def test_wellformedness_failures_in_the_partial_never_raise(self):
+        # Verbatim passthrough means e.g. duplicate attributes survive close_partial_svg
+        # and only fail at parse time; partial_svg must swallow that as None.
+        for raw in [
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><rect width="1" width="2"/>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><text>a & b</text>',
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><g></x><rect/>' ,
+            f'<svg xmlns="{SVG_NS}" viewBox="0 0 1024 1024"><undefined:rect/>',
+        ]:
+            with self.subTest(raw=raw):
+                out = self._partial(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+
+    def test_every_prefix_of_a_realistic_document_is_none_or_a_safe_cropped_preview(self):
+        svg = _doc(
+            REALISTIC_BODY + '<script>alert(1)</script><rect onclick="x()" width="1" height="1"/>',
+            'viewBox="0 0 1024 1024"',
+        )
+        raw = "Here:\n" + svg
+        previous = 0  # largest preview seen (sanitising may drop elements, so no monotonicity here)
+        for n in range(len(raw) + 1):
+            with self.subTest(prefix_len=n):
+                out = self._partial(raw[:n])
+                if out is None:
+                    count = 0
+                else:
+                    root = ET.fromstring(out)
+                    self.assertEqual((root.get("width"), root.get("height")), ("1000", "600"))
+                    self.assertEqual(_find_by_local(root, "script"), [])
+                    self.assertNotIn("alert", out)
+                    for _e, name, _v in _all_attrs(root):
+                        self.assertFalse(_local(name).lower().startswith("on"), name)
+                    count = _element_count(out)
+                previous = max(previous, count)
+        self.assertGreater(previous, 10)
+
+    def test_never_raises_on_random_garbage(self):
+        import random
+
+        rng = random.Random(99)
+        alphabet = list("<>/!-?[]\"'&=;: \n#") + ["<svg ", "viewBox=\"0 0 9 9\"", "<g>", "</g>", "<script>", "&amp;"]
+        for _ in range(300):
+            raw = "".join(rng.choice(alphabet) for _ in range(rng.randrange(0, 50)))
+            if rng.random() < 0.7:
+                raw = "<svg " + raw
+            with self.subTest(raw=raw):
+                out = self._partial(raw)
+                self.assertTrue(out is None or isinstance(out, str))
+
+
 if __name__ == "__main__":
     unittest.main()

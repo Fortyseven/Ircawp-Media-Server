@@ -72,6 +72,16 @@ disagreements (forced-token logit below the max): bf16 logits tie exactly often.
   smoke-test status in the project notes for the real HTTP route.
 - The web UI (vectorize form, inline SVG result, compare, zoom, copy, SVG download) was driven in headless Chrome, with the vectorization response mocked in the final run; it has jsdom component tests but no browser test suite.
 
+## Live preview while it generates
+
+The progress endpoint carries `partial_svg`, the SVG drawn so far. `ProgressTracker` (a logits processor) decodes the
+generated tokens every 32 steps; `svgtools.close_partial_svg` cuts the text at the last complete tag (quote-aware, so a
+`>` inside an attribute value is safe), closes the open elements, and the usual sanitizer and viewBox crop run on the
+result. The UI polls every 400 ms and `LiveSvg` draws the latest snapshot in the generating panel. Measured on the
+real model: ~50 snapshots for a 2.2k-token screenshot, every one well-formed, no measurable slowdown (21.3 s vs 21 s
+without). It is also a good reason to cancel early: a photograph takes ~2 minutes and often goes off track.
+The model paints in document order, so early frames are mostly the white background.
+
 ## Web UI: the result is an inline `<svg>`
 
 `ResultGrid` renders the SVG as a real `<svg>` element (not the PNG preview), so it stays sharp at any zoom. Inline
