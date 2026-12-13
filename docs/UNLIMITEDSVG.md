@@ -9,7 +9,9 @@ The first **vectorizer** backend: one raster image in, one SVG out, no prompt. S
 - Backend id / class: `unlimitedsvg` in `app/backends/vector/unlimitedsvg.py`; runtime in
   `app/backends/vector/unlimited_svg/` (vendored, patched; see its `PATCHES.md`).
 - Weights go in `models/unlimited-svg/` (gitignored): `config.json`, `tokenizer.json`, `model*.safetensors`.
-  Download them from the model repo at the revision above (no download script yet).
+  Fetch them with `.venv/bin/python scripts/download_unlimitedsvg.py` (pinned revision, ~6.7 GB). The repo's own
+  `*.py` files are not downloaded: the backend only runs the vendored copy. Loading from exactly the files the script
+  fetches was checked.
 - bf16 only (no GGUF exists; the user accepted bf16 for this model, 4-bit is the project default otherwise).
 
 ## Behaviour
