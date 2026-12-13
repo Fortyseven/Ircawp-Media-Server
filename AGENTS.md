@@ -24,6 +24,8 @@ app/
     video/<id>.py        Video backends; sdserver.py = sd-server child process, sizing.py
     audio/<id>.py        Audio backends; encoding.py = shared audio encode (mp3/opus/...)
     upscale/<id>.py      Upscalers; __init__.py holds shared limits + output-size validation
+    vector/<id>.py       Vectorizers (image -> SVG); svgtools.py = sanitizer/crop/preview,
+                         unlimited_svg/ = vendored patched model runtime
 config.example.yml   Committed config template (all supported keys, with comments)
 config.yml           Local active config (gitignored; ${VAR} and ${VAR:-default} expansion)
 frontend/            Svelte 5 + Vite SPA (npm, not uv)
@@ -116,4 +118,4 @@ Notes:
 - `docs/ADDING-MODELS.md` — contract + workflow for adding models (read before touching backends)
 - `docs/<MODEL>.md` — per-model notes (conversion, sizing, licenses): QWENIMAGE21(-TURBO),
   MOSSIMAGE, MINIMAXH3IMAGE, MINIMAXH3VIDEO, MING-IMAGE-DESIGN, FIBO2, KANDINSKY-IMAGESR,
-  KREA2TURBO, SENSENOVAU16
+  KREA2TURBO, SENSENOVAU16, UNLIMITEDSVG

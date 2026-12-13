@@ -6,6 +6,8 @@ OpenAI-compatible image generation service. Strictly prompt-in → image-out (no
 
 - `POST /images/generations` — text-to-image generation
 - `POST /images/edits` — image editing with input images plus a text prompt
+- `POST /images/upscales` — upscale/enhance one image (no prompt)
+- `POST /images/vectorizations` — convert one image to an SVG (no prompt)
 - `POST /videos/generations` — text- or keyframe-to-video with generated audio (MP4, served by URL)
 - `POST /audio/speech` — text-to-speech, mirroring OpenAI's `createSpeech` (raw audio bytes; also at `/v1/audio/speech`)
 - `GET /health` — health check
@@ -73,6 +75,23 @@ A request whose longest output edge would exceed the backend's `max_output_edge`
 400 before the model loads. Upscalers are not listed by `GET /backends` unless asked (`?media=upscale` or
 `?media=all`), advertise `upscale.factors` and `upscale.creativity` in their capabilities, and are rejected by
 the other `/images/*` routes. There is no web UI for this yet.
+
+### `POST /images/vectorizations`
+
+Converts **one** image into an SVG; there is no prompt. Held open for the whole job.
+
+| Field         | Type     | Description                                                                                       |
+| ------------- | -------- | ------------------------------------------------------------------------------------------------- |
+| `image`       | ImageRef | Input image as a base64 data URL (required)                                                       |
+| `model`       | string   | Vectorizer backend, e.g. `unlimitedsvg` (optional when exactly one is configured)                 |
+| `temperature` | float    | `0` (greedy) to `1`; defaults to the backend's configured value (0)                               |
+| `request_id`  | string   | Poll `GET /images/progress/{id}` (counts tokens, an upper bound) and cancel via `POST /images/cancellations/{id}` |
+
+Returns `{"created", "data": [{"svg", "b64_json", "width", "height"}]}`: the sanitized SVG text (canvas cropped to
+the source aspect ratio), a PNG preview (longest edge 1024) and the source size. 422 means the model's output
+could not be turned into an SVG. Vectorizers are listed by `GET /backends` only with `?media=vector` or
+`?media=all` and are rejected by the other `/images/*` routes. There is no web UI for this yet. Full details in
+[API.md](API.md).
 
 ### `POST /videos/generations`
 
@@ -153,6 +172,8 @@ Available backends (set via `model` field or `config.yml`):
 - `minimaxh3flashvideo` — **video**: the few-step HyperFlow H3 Flash variant of the above (13.7B distilled FL2VA GGUF, 4/6/8-step preset chosen in config, default 6); ~1:33 vs ~1:54 for a 5 s 960x544 clip on an RTX 4090, ~17 GiB peak VRAM; same MiniMax H3 community license (see [docs/MINIMAXH3VIDEO.md](docs/MINIMAXH3VIDEO.md#hyperflow-h3-flash-variant-minimaxh3flashvideo))
 
 - `kandinskyimagesr` — **upscaler** (served by `/images/upscales`): Kandinsky-ImageSR-2.0, one-step tiled super-resolution (x1 enhance, x2, x4, creativity 0-8), bf16 from a local bundle (~7.5 GiB resident, ~11 GiB peak on an RTX 4090); MIT-licensed model with an Apache-2.0 VAE; needs `scripts/download_kandinsky_imagesr.py` (see [docs/KANDINSKY-IMAGESR.md](docs/KANDINSKY-IMAGESR.md))
+
+- `unlimitedsvg` — **vectorizer** (served by `/images/vectorizations`): baidu/Unlimited-SVG, a DeepSeek-OCR-based image-to-SVG model, bf16 from a local directory (~12.7 GiB VRAM, ~107 tokens/s on an RTX 4090); MIT-licensed; runs on a vendored, patched copy of the model code (see [docs/UNLIMITEDSVG.md](docs/UNLIMITEDSVG.md))
 
 - `pockettts` — **audio** (served by `/audio/speech`): Kyutai Pocket TTS, 100M parameters, CPU-only (never competes for VRAM, never evicts or is evicted by a GPU model), ~3x realtime, 24 kHz mono; eight built-in English voices plus optional cloned voices from `voices:` in config. Voice licences vary per voice (see the [voice catalogue](https://huggingface.co/kyutai/tts-voices))
 

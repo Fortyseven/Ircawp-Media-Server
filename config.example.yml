@@ -192,6 +192,21 @@ backends:
         creativity: 4 # 0 (faithful) .. 8 (more generated detail)
         # Requests whose longest *output* edge would exceed this are rejected (400).
         max_output_edge: 8192
+    # Unlimited-SVG (baidu): image -> SVG vectorizer, no prompt. Served by
+    # POST /images/vectorizations and listed only for `GET /backends?media=vector`.
+    # Needs the weights in models/unlimited-svg (see docs/UNLIMITEDSVG.md);
+    # bf16, ~12.7 GiB VRAM, ~107 tokens/s on an RTX 4090. Never set this as the
+    # top-level `backend:` (it cannot generate images).
+    unlimitedsvg:
+        # Local model directory (never a URL). Default: models/unlimited-svg
+        model: "models/unlimited-svg"
+        # Output-token budget per request (256..30000). A reply cut off by this
+        # limit or by max_seconds is an error (422), never a partial SVG.
+        max_new_tokens: 30000
+        # Wall-clock budget per request, in seconds.
+        max_seconds: 600
+        # 0 = greedy (deterministic, recommended); >0 samples (0..1).
+        temperature: 0
     ming_design:
         max_output_size: 1024
         steps: 12

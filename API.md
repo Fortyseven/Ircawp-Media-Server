@@ -14,6 +14,7 @@ No authentication; CORS is open. Default port **8100**.
 | `POST` | `/images/generations`                               | Text-to-image                                             |
 | `POST` | `/images/edits`                                     | Image editing (input image(s) + prompt)                   |
 | `POST` | `/images/upscales`                                  | Upscale/enhance one image (no prompt)                     |
+| `POST` | `/images/vectorizations`                            | Convert one image to an SVG (no prompt)                   |
 | `POST` | `/videos/generations`                               | Text/keyframe-to-video, MP4 served by URL                 |
 | `POST` | `/audio/speech`                                     | Text-to-speech, raw audio bytes (also `/v1/audio/speech`) |
 | `GET`  | `/audio/voices`                                     | Voices an audio backend offers (`?model=`)                |
@@ -37,7 +38,7 @@ Every generation route accepts these (a table lists only what applies):
 | `verbose`    | bool   | Log the full prompt/input text on the server (default `false`)                                                                            |
 | `user`       | string | End-user identifier (accepted, ignored)                                                                                                   |
 
-**`model` and media kinds.** Backends are typed `image`, `video`, `audio`, or `upscale`. The wrong kind for a route is rejected with 400 and a pointer to the right route. List what's configured with `GET /backends?media=...` (default `image`; use `all` to see everything).
+**`model` and media kinds.** Backends are typed `image`, `video`, `audio`, `upscale`, or `vector`. The wrong kind for a route is rejected with 400 and a pointer to the right route. List what's configured with `GET /backends?media=...` (default `image`; use `all` to see everything).
 
 **Progress and cancellation.** With a `request_id`:
 
@@ -85,6 +86,32 @@ Upscales or enhances **one** image; no prompt. Returns the same image response a
 | `image`          | `{image_url}` | **Required.** Input image (base64 data URL)                            |
 | `upscale_factor` | int           | `1` (enhance at native size), `2` or `4` (default from backend config) |
 | `creativity`     | int           | 0 (faithful) – 8 (more generated detail) (default from backend config) |
+
+## POST /images/vectorizations
+
+Converts **one** raster image into an SVG; no prompt. The request is held open for the whole job (seconds for logos and icons, minutes for photographs).
+
+| Field         | Type          | Description                                                                        |
+| ------------- | ------------- | ---------------------------------------------------------------------------------- |
+| `image`       | `{image_url}` | **Required.** Input image (base64 data URL)                                        |
+| `model`       | string        | Vectorizer backend, e.g. `unlimitedsvg` (optional when exactly one is configured)  |
+| `temperature` | float         | 0 (greedy, deterministic) – 1; defaults to the backend's configured value (0)      |
+| `request_id`  | string        | Poll `GET /images/progress/{id}`, cancel via `POST /images/cancellations/{id}`     |
+
+```json
+{
+    "created": 1717689600,
+    "data": [{ "svg": "<svg ...>...</svg>", "b64_json": "iVBORw0KGgo...", "width": 1000, "height": 600 }]
+}
+```
+
+- `svg` — the SVG document text. Its canvas is cropped to the source image's aspect ratio (`viewBox` covers the picture, not the model's padded square) and `width`/`height` are the source size (after EXIF rotation). A full-canvas white background path is kept.
+- `b64_json` — PNG preview of the SVG, longest edge 1024.
+- `width`, `height` — source image size in pixels.
+- The SVG is model output and is **sanitized** before it is returned: no scripts, `foreignObject`, embedded images, animation, event handlers, external references (only `#fragment` links and `url(#id)` are kept), DOCTYPE or entities. Render it as an `<img>` or inline it only after your own checks if your threat model requires more.
+- Progress counts generated tokens against `max_new_tokens`; generation stops as soon as the SVG is complete, so the bar is an upper bound and may never reach 100%.
+- Errors: **400** unreadable image (not valid base64 or not an image) or a backend that is not a vectorizer (a missing `image` field is a FastAPI validation 422); **409** cancelled or another backend busy; **422** the model's output could not be turned into an SVG (truncated by `max_new_tokens`/`max_seconds`, malformed) — also FastAPI's validation 422 for bad field types; **500** backend failure.
+- Vectorizers are listed by `GET /backends` only with `?media=vector` or `?media=all` and advertise `vector.temperature`, `vector.default_temperature`, `vector.max_new_tokens`, `vector.max_seconds`. They are rejected by the other `/images/*` routes, and must not be the top-level `backend:`.
 
 ## POST /videos/generations
 
@@ -144,7 +171,7 @@ Returns `{"prompt": "..."}` — the LLM's completion text. 503 if no LLM is conf
 
 ## GET /backends
 
-`?media=` `image` (default), `video`, `audio`, `upscale`, or `all`.
+`?media=` `image` (default), `video`, `audio`, `upscale`, `vector`, or `all`.
 
 ```json
 {
@@ -187,7 +214,7 @@ Frees all loaded models from memory (the next request lazily re-loads). Returns 
 
 ## Image response format
 
-All image routes (`/images/generations`, `/images/edits`, `/images/upscales`) return:
+All image routes (`/images/generations`, `/images/edits`, `/images/upscales`) return the following (`/images/vectorizations` has its own shape, above):
 
 ```json
 {
