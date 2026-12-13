@@ -27,6 +27,7 @@ dependencies = [
     "torchvision>=0.27.0",
     "peft>=0.17.0",
     "pocket-tts==1.1.1",
+    "resvg-py>=0.5.0",
 ]
 
 [tool.uv.sources]
