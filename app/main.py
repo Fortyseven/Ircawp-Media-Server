@@ -36,6 +36,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image as PILImage
+from PIL import ImageOps
 from rich.console import Console
 
 # Must be set before torch initializes CUDA; large VAE decodes fragment the allocator.
@@ -49,15 +50,25 @@ from app.backends.upscale import (
     DEFAULT_UPSCALE_FACTOR,
     validate_output_size,
 )
+from app.backends.vector import (
+    DEFAULT_MAX_NEW_TOKENS,
+    DEFAULT_MAX_SECONDS,
+    DEFAULT_TEMPERATURE,
+    VectorizationFailed,
+    svgtools,
+)
 from app.backends.schedulers import scheduler_names
 from app.models import (
     Image,
     ImageEditRequest,
     ImageGenerationRequest,
     ImageUpscaleRequest,
+    ImageVectorizeRequest,
     ImagesResponse,
     PromptRewriteRequest,
     SpeechRequest,
+    VectorizationsResponse,
+    VectorizedImage,
     VoiceCreateRequest,
     Video,
     VideoGenerationRequest,
@@ -400,6 +411,14 @@ BACKEND_CAPABILITIES = {
         "media": "upscale",
         "upscale": {"factors": [1, 2, 4], "creativity": [0, 8]},
     },
+    # Vectorizer (served by /images/vectorizations): one image in, SVG out. No
+    # seed (temperature 0 is greedy) and no step count. `vector` advertises the knobs.
+    "unlimitedsvg": {
+        "media": "vector",
+        "seed": False,
+        "steps": False,
+        "vector": {"temperature": [0, 1]},
+    },
 }
 
 # Where each non-image media kind is generated.
@@ -407,6 +426,7 @@ MEDIA_ROUTES = {
     "video": "/videos/generations",
     "audio": "/audio/speech",
     "upscale": "/images/upscales",
+    "vector": "/images/vectorizations",
 }
 
 
@@ -470,6 +490,17 @@ def _upscale_capabilities(backend_id: str, caps: dict) -> dict:
     }
 
 
+def _vector_capabilities(backend_id: str, caps: dict) -> dict:
+    """Static ranges plus this deployment's defaults and limits."""
+    configured = (CONFIG.get("backends") or {}).get(backend_id) or {}
+    return {
+        **caps["vector"],
+        "default_temperature": configured.get("temperature", DEFAULT_TEMPERATURE),
+        "max_new_tokens": configured.get("max_new_tokens", DEFAULT_MAX_NEW_TOKENS),
+        "max_seconds": configured.get("max_seconds", DEFAULT_MAX_SECONDS),
+    }
+
+
 def _backend_capabilities(backend_id: str) -> dict:
     """Client-facing capability flags for one backend (see BACKEND_CAPABILITIES)."""
     caps = BACKEND_CAPABILITIES.get(backend_id, {})
@@ -482,6 +513,7 @@ def _backend_capabilities(backend_id: str) -> dict:
         "negative_prompt": caps.get("negative_prompt", False),
         "schedulers": scheduler_names(caps.get("scheduler_family")),
         **({"upscale": _upscale_capabilities(backend_id, caps)} if "upscale" in caps else {}),
+        **({"vector": _vector_capabilities(backend_id, caps)} if "vector" in caps else {}),
     }
 
 
@@ -709,10 +741,10 @@ async def health():
 
 
 @app.get("/backends")
-async def backends(media: Literal["image", "video", "audio", "upscale", "all"] = "image"):
+async def backends(media: Literal["image", "video", "audio", "upscale", "vector", "all"] = "image"):
     """Configured backends. Image backends by default, so existing clients never
-    see a model they cannot drive; `?media=video`, `?media=audio`, `?media=upscale`
-    or `?media=all` widens it."""
+    see a model they cannot drive; `?media=video`, `?media=audio`, `?media=upscale`,
+    `?media=vector` or `?media=all` widens it."""
     configured = sorted(
         backend_id
         for backend_id in (CONFIG.get("backends") or {})
@@ -1473,6 +1505,125 @@ async def images_upscales(req: ImageUpscaleRequest) -> ImagesResponse:
             raise
         except Exception as e:
             console.log(f"[red]Upscale failed: {e}")
+            raise HTTPException(status_code=500, detail=str(e))
+    finally:
+        Path(output_file).unlink(missing_ok=True)
+        shutil.rmtree(temp_dir, ignore_errors=True)
+        _release_backend(backend_id)
+        _unregister_cancellation(req.request_id, cancellation_event)
+        _unregister_progress(req.request_id)
+
+
+@app.post("/images/vectorizations", response_model=VectorizationsResponse)
+async def images_vectorizations(req: ImageVectorizeRequest) -> VectorizationsResponse:
+    """Vectorize one image into an SVG (no prompt). Returns the sanitized SVG
+    plus a PNG preview of it and the source image's size.
+
+    Held open for the whole job. Progress is polled at /images/progress/{request_id}
+    and counts generated tokens against the `max_new_tokens` limit, an upper bound:
+    generation stops early once the SVG is complete, so progress may never reach
+    100%. Cancellation works like the other routes.
+    """
+    if not req.image.image_url:
+        raise HTTPException(status_code=400, detail="An input image is required")
+
+    backend_id = req.model or _default_backend_for("vector")
+    if _backend_media(backend_id) != "vector":
+        raise HTTPException(
+            status_code=400,
+            detail=f"'{backend_id}' is not a vectorizer — "
+            f"use {MEDIA_ROUTES.get(_backend_media(backend_id), '/images/generations')}",
+        )
+
+    # Everything is validated before the (slow) model load.
+    try:
+        image_bytes = _decode_image_url(req.image.image_url)
+    except HTTPException:
+        raise
+    except ValueError:  # includes binascii.Error
+        raise HTTPException(status_code=400, detail="Input image is not valid base64")
+    try:
+        with PILImage.open(BytesIO(image_bytes)) as source:
+            width, height = ImageOps.exif_transpose(source).size
+    except Exception:
+        raise HTTPException(status_code=400, detail="Input is not a readable image")
+
+    cancellation_event = _register_cancellation(req.request_id)
+    progress_state = _register_progress(req.request_id, 1)
+    temp_dir = Path(tempfile.mkdtemp())
+    output_file = str(_new_temp_file(".svg"))
+    _acquire_backend(backend_id)
+    try:
+        try:
+            backend = get_backend(backend_id)
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Backend '{backend_id}' failed to load: {e}")
+            raise HTTPException(status_code=500, detail=f"Backend load failed: {e}")
+
+        input_path = temp_dir / "input.png"
+        input_path.write_bytes(image_bytes)
+
+        extra: dict = {}
+        if req.temperature is not None:
+            extra["temperature"] = req.temperature
+        config = _build_backend_config(
+            backend_id=backend_id,
+            size=None,
+            output_size=None,
+            true_cfg_scale=None,
+            seed=None,
+            quality=None,
+            output_file=output_file,
+            extra=extra,
+        )
+        config["cancellation_event"] = cancellation_event
+        if progress_state is not None:
+            progress_state.update(image_index=0, step=0, total_steps=0)
+        config["progress_state"] = progress_state
+
+        console.log(
+            f"[cyan]Vectorizing {width}x{height} with {backend_id}"
+            + (
+                f" (temperature {req.temperature})"
+                if req.verbose and req.temperature is not None
+                else ""
+            )
+        )
+        try:
+            await asyncio.to_thread(
+                backend.execute, prompt="", config=config, media=[str(input_path)]
+            )
+            # The HTTP layer ships these bytes to browsers: sanitize again rather
+            # than trust whatever file the backend left behind.
+            try:
+                raw_svg = Path(output_file).read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                raise VectorizationFailed("backend output is not valid UTF-8 text")
+            svg = svgtools.sanitize_svg(raw_svg)
+            preview = await asyncio.to_thread(svgtools.render_preview, svg, 1024)
+            console.log("[green]Vectorized")
+            return VectorizationsResponse(
+                created=int(time.time()),
+                data=[
+                    VectorizedImage(
+                        svg=svg,
+                        b64_json=base64.b64encode(preview).decode("ascii"),
+                        width=width,
+                        height=height,
+                    )
+                ],
+            )
+        except VectorizationFailed as e:
+            console.log(f"[yellow]Vectorization failed: {e}")
+            raise HTTPException(status_code=422, detail=str(e))
+        except GenerationCancelled:
+            raise HTTPException(status_code=409, detail="Generation cancelled")
+        except HTTPException:
+            raise
+        except Exception as e:
+            console.log(f"[red]Vectorization failed: {e}")
             raise HTTPException(status_code=500, detail=str(e))
     finally:
         Path(output_file).unlink(missing_ok=True)

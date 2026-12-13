@@ -221,6 +221,30 @@ class ImageUpscaleRequest(BaseModel):
     )
 
 
+class ImageVectorizeRequest(BaseModel):
+    """Request body for POST /images/vectorizations (vectorizer backends; no prompt)."""
+
+    request_id: Optional[str] = Field(
+        None, description="Optional identifier used to cancel this request."
+    )
+    image: ImageRef = Field(..., description="Input image (base64 data URL).")
+    model: Optional[str] = Field(
+        None,
+        description="Vectorizer backend. Optional when exactly one is configured.",
+    )
+    temperature: Optional[float] = Field(
+        None,
+        ge=0,
+        le=1,
+        description="Sampling temperature, 0 (greedy, repeatable) to 1 (more varied). "
+        "Defaults to the backend's configured temperature.",
+    )
+    user: Optional[str] = Field(None, description="End-user identifier (ignored).")
+    verbose: Optional[bool] = Field(
+        False, description="If true, log request details. Default: false."
+    )
+
+
 VIDEO_FPS = 24
 # 17k+5 frame grid: 362 frames (~15.1 s) is the longest clip the model supports.
 MAX_VIDEO_FRAMES = 362
@@ -447,6 +471,34 @@ class VideosResponse(BaseModel):
     )
     data: list[Video] = Field(
         default_factory=list, description="List of generated videos."
+    )
+
+
+class VectorizedImage(BaseModel):
+    """One vectorized image: the SVG source plus a PNG preview of it."""
+
+    svg: str = Field(..., description="Sanitized SVG document.")
+    b64_json: str = Field(
+        ...,
+        description="Base64-encoded PNG preview of the SVG (longest edge 1024 pixels, "
+        "aspect ratio kept).",
+    )
+    width: int = Field(
+        ..., description="Width of the source image in pixels (after EXIF rotation)."
+    )
+    height: int = Field(
+        ..., description="Height of the source image in pixels (after EXIF rotation)."
+    )
+
+
+class VectorizationsResponse(BaseModel):
+    """Response body for POST /images/vectorizations."""
+
+    created: int = Field(
+        ..., description="Unix timestamp (seconds) when the response was created."
+    )
+    data: list[VectorizedImage] = Field(
+        ..., description="The vectorized image (always exactly one entry)."
     )
 
 
