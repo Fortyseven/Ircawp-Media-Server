@@ -90,7 +90,7 @@ Converts **one** image into an SVG; there is no prompt. Held open for the whole 
 Returns `{"created", "data": [{"svg", "b64_json", "width", "height"}]}`: the sanitized SVG text (canvas cropped to
 the source aspect ratio), a PNG preview (longest edge 1024) and the source size. 422 means the model's output
 could not be turned into an SVG. Vectorizers are listed by `GET /backends` only with `?media=vector` or
-`?media=all` and are rejected by the other `/images/*` routes. There is no web UI for this yet. Full details in
+`?media=all` and are rejected by the other `/images/*` routes. In the web UI, picking the vectorizer gives a single-image form (temperature slider, SVG download on the result). Full details in
 [API.md](API.md).
 
 ### `POST /videos/generations`

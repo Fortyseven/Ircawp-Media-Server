@@ -70,4 +70,4 @@ disagreements (forced-token logit below the max): bf16 logits tie exactly often.
 - Quality on real-world inputs, sampling (`temperature > 0`), and any comparison with vtracer/potrace: not done.
 - The unit/API tests use fakes. The real model was verified through `runtime.load` and `execute()` on a GPU; see the
   smoke-test status in the project notes for the real HTTP route.
-- No web UI yet (the frontend hides `vector` backends).
+- The web UI (vectorize form, SVG download) was driven end to end in headless Chrome once; it has jsdom component tests but no browser test suite.
