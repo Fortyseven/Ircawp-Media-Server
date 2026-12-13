@@ -161,6 +161,20 @@ export async function createUpscale(params, signal) {
     );
 }
 
+export async function createVectorization(params, signal) {
+    const { request_id, model, image, temperature } = params;
+    return postJSON(
+        "/images/vectorizations",
+        clean({
+            request_id,
+            model,
+            image: { image_url: image },
+            temperature: Number.isFinite(temperature) ? temperature : undefined,
+        }),
+        signal,
+    );
+}
+
 // ── Audio (text-to-speech) ──────────────────────────────────────
 // Mirrors OpenAI's createSpeech: the response body is the audio itself, not
 // JSON, so it is read as a Blob. Progress/cancel are keyed by `request_id`
@@ -255,12 +269,12 @@ export async function promptFromImages({ images, signal }) {
     return rewritePromptViaBackend({ images, mode: "describe" }, signal);
 }
 
-// Media kinds the UI can drive; the server also has `vector` (served by
-// POST /images/vectorizations, no UI yet).
-export const UI_MEDIA_KINDS = ["image", "video", "audio", "upscale"];
+// Media kinds the UI can drive (`vector` is served by
+// POST /images/vectorizations).
+export const UI_MEDIA_KINDS = ["image", "video", "audio", "upscale", "vector"];
 
 // The server lists image backends only by default; we ask for all kinds, then
-// drop any backend whose media kind this UI cannot drive (e.g. `vector`).
+// drop any backend whose media kind this UI cannot drive.
 export async function getBackends(media = "all") {
     const res = await request(`/backends?media=${encodeURIComponent(media)}`);
     if (!res || !Array.isArray(res.backends)) return res;

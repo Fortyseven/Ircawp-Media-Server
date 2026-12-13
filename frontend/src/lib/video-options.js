@@ -49,9 +49,9 @@ export function lengthSummary(seconds) {
     return `${frames} frames · ${(frames / FPS).toFixed(2)} s`;
 }
 
-// Anything the server does not mark as video, audio or upscale is an image backend.
+// Anything the server does not mark as video, audio, upscale or vector is an image backend.
 export function splitBackends(backends, capabilities) {
-    const groups = { image: [], video: [], audio: [], upscale: [] };
+    const groups = { image: [], video: [], audio: [], upscale: [], vector: [] };
     for (const backend of backends) {
         const media = capabilities[backend]?.media;
         groups[Object.hasOwn(groups, media) ? media : "image"].push(backend);

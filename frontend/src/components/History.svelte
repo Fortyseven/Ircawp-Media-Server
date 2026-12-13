@@ -26,8 +26,13 @@
     let menuPos = $state({ top: 0, left: 0 });
     const openItem = $derived(items.find((i) => i.id === openMenuId) ?? null);
 
+    // Upscales and vectorizations transform an image; there is no prompt to
+    // show, reuse or seed.
+    const hasNoPrompt = (item) =>
+        item.kind === "upscale" || item.kind === "vector";
+
     function itemTooltip(item) {
-        const lines = item.kind === "upscale" ? [] : [item.prompt];
+        const lines = hasNoPrompt(item) ? [] : [item.prompt];
         if (item.negativePrompt) lines.push(`Negative: ${item.negativePrompt}`);
         if (item.trueCfgScale != null) lines.push(`CFG: ${item.trueCfgScale}`);
         if (item.seed != null) lines.push(`Seed: ${item.seed}`);
@@ -39,6 +44,11 @@
         }
         if (item.kind === "upscale") {
             lines.push(`Upscale ×${item.upscaleFactor}, creativity ${item.creativity}`);
+        }
+        if (item.kind === "vector") {
+            lines.push("Vectorize");
+            if (item.temperature !== undefined)
+                lines.push(`temperature ${item.temperature}`);
         }
         if (item.kind === "video") {
             if (item.seconds) lines.push(`Length: ${item.seconds} s`);
@@ -62,6 +72,7 @@
             return item.seconds ? `${item.model} · ${item.seconds} s` : item.model;
         }
         if (item.kind === "upscale") return `${item.model} · ×${item.upscaleFactor}`;
+        if (item.kind === "vector") return `${item.model} · SVG`;
         return item.model + (item.images.length > 1 ? ` ×${item.images.length}` : "");
     }
 
@@ -279,7 +290,7 @@
                 style:top="{menuPos.top}px"
                 style:left="{menuPos.left}px"
             >
-                {#if openItem.kind !== "upscale"}
+                {#if !hasNoPrompt(openItem)}
                 <button
                     type="button"
                     role="menuitem"
@@ -306,7 +317,7 @@
                         use negative prompt
                     </button>
                 {/if}
-                {#if openItem.kind !== "upscale"}
+                {#if !hasNoPrompt(openItem)}
                 <button
                     type="button"
                     role="menuitem"

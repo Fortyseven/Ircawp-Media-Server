@@ -11,6 +11,7 @@
         createImage,
         createSpeech,
         createUpscale,
+        createVectorization,
         createVideo,
         createVoice,
         fetchVideoBlob,
@@ -50,8 +51,8 @@
     let progressTimer = null;
     let requestController = null;
     let activeRequestId = null;
-    // Which kind of generation is running ("image", "video", "audio" or
-    // "upscale"): picks
+    // Which kind of generation is running ("image", "video", "audio",
+    // "upscale" or "vector"): picks
     // the progress/cancel routes and how progress is drawn.
     let activeKind = $state("image");
     let generationStartedAt = 0;
@@ -59,16 +60,36 @@
     // A video's step bar only means something while denoising; every other
     // phase (prompt encoding, VAE decode, MP4 encode) is shown as
     // indeterminate rather than parked at a misleading percentage. Speech has
-    // no known length up front, so it is always indeterminate.
+    // no known length up front, so it is always indeterminate; so is a
+    // vectorization, which streams an unknown number of tokens.
     const progressIndeterminate = $derived(
         activeKind === "audio" ||
+            activeKind === "vector" ||
             (activeKind === "video" && progressPhase !== "denoising"),
     );
+
+    // Request kinds other than a plain image generation.
+    const SINGLE_PURPOSE_KINDS = new Set(["video", "audio", "upscale", "vector"]);
+
+    // Wording for the "generating" panel, per kind ("image" is the fallback).
+    const GENERATING_LABELS = {
+        audio: "speaking…",
+        upscale: "upscaling…",
+        vector: "vectorizing…",
+    };
+    const PROGRESS_ARIA_LABELS = {
+        video: "video generation progress",
+        audio: "speech generation progress",
+        upscale: "upscale progress",
+        vector: "vectorize progress",
+    };
 
     const PROGRESS_ROUTES = {
         image: { get: getImageProgress, cancel: cancelImage },
         // An upscale is an image-route job: same progress/cancel endpoints.
         upscale: { get: getImageProgress, cancel: cancelImage },
+        // A vectorization is an image-route job too.
+        vector: { get: getImageProgress, cancel: cancelImage },
         video: { get: getVideoProgress, cancel: cancelVideo },
         audio: { get: getAudioProgress, cancel: cancelAudio },
     };
@@ -89,6 +110,11 @@
             if (kind === "audio") {
                 // The server counts finished chunks (sentences) but not the total.
                 progressPhase = p.step > 0 ? `speaking · ${p.step} chunks` : "speaking";
+                return;
+            }
+            if (kind === "vector") {
+                // The VLM streams tokens; the total is unknown.
+                progressPhase = p.step > 0 ? `${p.step} tokens` : "";
                 return;
             }
             progressPhase = typeof p.phase === "string" ? p.phase : "";
@@ -159,14 +185,9 @@
         const isVideo = params.kind === "video";
         const isAudio = params.kind === "audio";
         const isUpscale = params.kind === "upscale";
-        activeKind = isVideo
-            ? "video"
-            : isAudio
-              ? "audio"
-              : isUpscale
-                ? "upscale"
-                : "image";
-        isRevising = !isVideo && !isAudio && !isUpscale && params.rewritePrompt;
+        const isVector = params.kind === "vector";
+        activeKind = SINGLE_PURPOSE_KINDS.has(params.kind) ? params.kind : "image";
+        isRevising = activeKind === "image" && params.rewritePrompt;
         const requestId = crypto.randomUUID();
         activeRequestId = requestId;
         requestController = new AbortController();
@@ -240,6 +261,30 @@
                     model: params.model || defaultBackend,
                     upscaleFactor: params.upscaleFactor,
                     creativity: params.creativity,
+                    sourceImage: params.image,
+                    created: res.created,
+                    images: res.data,
+                };
+                await addGeneration(record);
+                results = record;
+                playCue("success");
+                await refreshHistory();
+                return;
+            }
+
+            if (isVector) {
+                startProgressPolling(requestId, "vector");
+                const res = await createVectorization(
+                    { ...params, request_id: requestId },
+                    requestController.signal,
+                );
+                stopProgressPolling();
+                const record = {
+                    kind: "vector",
+                    // No prompt; empty keeps history/search code uniform.
+                    prompt: "",
+                    model: params.model || defaultBackend,
+                    temperature: params.temperature,
                     sourceImage: params.image,
                     created: res.created,
                     images: res.data,
@@ -494,24 +539,15 @@
                         <p class="mono">
                             {isRevising
                                 ? "revising…"
-                                : activeKind === "audio"
-                                  ? "speaking…"
-                                  : activeKind === "upscale"
-                                    ? "upscaling…"
-                                    : "developing…"}
+                                : (GENERATING_LABELS[activeKind] ?? "developing…")}
                         </p>
                         {#if !isRevising}
                             <div
                                 class="progress-track"
                                 class:indeterminate={progressIndeterminate}
                                 role="progressbar"
-                                aria-label={activeKind === "video"
-                                    ? "video generation progress"
-                                    : activeKind === "audio"
-                                      ? "speech generation progress"
-                                      : activeKind === "upscale"
-                                        ? "upscale progress"
-                                        : "generation progress"}
+                                aria-label={PROGRESS_ARIA_LABELS[activeKind] ??
+                                    "generation progress"}
                                 aria-valuenow={progressIndeterminate
                                     ? undefined
                                     : progressPercent}

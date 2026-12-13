@@ -8,6 +8,7 @@ vi.mock("./lib/api.js", () => ({
     createImage: vi.fn(),
     createVideo: vi.fn(),
     createUpscale: vi.fn(),
+    createVectorization: vi.fn(),
     createSpeech: vi.fn(),
     createVoice: vi.fn(),
     getVoices: vi.fn(),
@@ -107,6 +108,18 @@ const capabilities = {
             max_output_edge: 8192,
         },
     },
+    unlimitedsvg: {
+        media: "vector",
+        cfg: false,
+        seed: false,
+        steps: false,
+        negative_prompt: false,
+        schedulers: [],
+        vector: {
+            temperature: [0, 1],
+            default_temperature: 0,
+        },
+    },
 };
 
 const clip = new Blob(["clip"], { type: "video/mp4" });
@@ -158,6 +171,17 @@ beforeEach(() => {
     api.createUpscale.mockResolvedValue({
         created: 1700000001,
         data: [{ b64_json: "UPSCALED" }],
+    });
+    api.createVectorization.mockResolvedValue({
+        created: 1700000002,
+        data: [
+            {
+                svg: "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                b64_json: "PREVIEW",
+                width: 64,
+                height: 48,
+            },
+        ],
     });
     api.createVideo.mockResolvedValue({
         created: 1700000000,
@@ -865,5 +889,206 @@ describe("App · upscaling", () => {
         expect((await screen.findByRole("alert")).textContent).toMatch(/12000px/);
         expect(playCue).toHaveBeenCalledWith("error");
         expect(db.addGeneration).not.toHaveBeenCalled();
+    });
+});
+
+describe("App · vectorizing", () => {
+    beforeEach(() => {
+        api.getBackends.mockResolvedValue({
+            default: "qwenimage21",
+            backends: ["unlimitedsvg", "qwenimage21"],
+            capabilities,
+        });
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: [{ binId: "src1" }],
+                settings: { model: "unlimitedsvg" },
+            }),
+        );
+    });
+
+    const vectorizeButton = () =>
+        screen.getByRole("button", { name: /^vectorize$/i });
+
+    it("submits through the vectorization API and stores the SVG with its source", async () => {
+        await openApp();
+
+        await fireEvent.click(vectorizeButton());
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        expect(api.createVectorization).toHaveBeenCalledTimes(1);
+        expect(api.createImage).not.toHaveBeenCalled();
+        expect(api.createUpscale).not.toHaveBeenCalled();
+        expect(api.createVideo).not.toHaveBeenCalled();
+        expect(api.createSpeech).not.toHaveBeenCalled();
+        const [body, signal] = api.createVectorization.mock.calls[0];
+        expect(body).toMatchObject({
+            kind: "vector",
+            model: "unlimitedsvg",
+            image: "data:test/src1",
+        });
+        expect(typeof body.request_id).toBe("string");
+        expect(body.request_id).not.toBe("");
+        expect(signal).toBeInstanceOf(AbortSignal);
+
+        const [record] = db.addGeneration.mock.calls[0];
+        expect(record).toEqual({
+            kind: "vector",
+            prompt: "",
+            model: "unlimitedsvg",
+            temperature: undefined,
+            sourceImage: "data:test/src1",
+            created: 1700000002,
+            images: [
+                {
+                    svg: "<svg xmlns='http://www.w3.org/2000/svg'/>",
+                    b64_json: "PREVIEW",
+                    width: 64,
+                    height: 48,
+                },
+            ],
+        });
+        expect(playCue).toHaveBeenCalledWith("success");
+        // History is refreshed after the record is stored.
+        expect(db.getGenerations.mock.calls.length).toBeGreaterThanOrEqual(2);
+    });
+
+    it("forwards a temperature the user picked and records it", async () => {
+        await openApp();
+        await fireEvent.input(screen.getByLabelText("Temperature"), {
+            target: { value: "0.3" },
+        });
+
+        await fireEvent.click(vectorizeButton());
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        expect(api.createVectorization.mock.calls[0][0].temperature).toBe(0.3);
+        expect(db.addGeneration.mock.calls[0][0].temperature).toBe(0.3);
+    });
+
+    it("clears the empty-tray placeholder once the result is in", async () => {
+        await openApp();
+        expect(screen.getByText(/nothing on the tray yet/i)).toBeTruthy();
+
+        await fireEvent.click(vectorizeButton());
+
+        await waitFor(() => expect(db.addGeneration).toHaveBeenCalledTimes(1));
+        await waitFor(() =>
+            expect(screen.queryByText(/nothing on the tray yet/i)).toBeNull(),
+        );
+    });
+
+    it("polls the shared image progress route and reports tokens on an indeterminate bar", async () => {
+        const inFlight = deferred();
+        api.createVectorization.mockReturnValue(inFlight.promise);
+        // total_steps is only an upper bound for decoding, so 42/4096 must
+        // never turn into a percentage.
+        api.getImageProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 42,
+            total_steps: 4096,
+        });
+        const utils = await openApp();
+
+        await fireEvent.click(vectorizeButton());
+
+        await waitFor(() => expect(api.getImageProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        expect(api.getImageProgress.mock.calls[0][0]).toBe(
+            api.createVectorization.mock.calls[0][0].request_id,
+        );
+        expect(api.getVideoProgress).not.toHaveBeenCalled();
+        expect(api.getAudioProgress).not.toHaveBeenCalled();
+        await waitFor(() => expect(screen.getByText(/42 tokens/)).toBeTruthy(), {
+            timeout: 3000,
+        });
+        const panel = utils.container.querySelector(".result-panel .generating");
+        expect(panel.textContent).toMatch(/vectorizing…/);
+        expect(panel.textContent).not.toMatch(/%/);
+        expect(panel.textContent).not.toMatch(/\/4096/);
+
+        const bar = screen.getByRole("progressbar");
+        expect(bar.getAttribute("aria-label")).toBe("vectorize progress");
+        expect(bar.classList.contains("indeterminate")).toBe(true);
+        expect(bar.hasAttribute("aria-valuenow")).toBe(false);
+        expect(bar.querySelector(".progress-fill").getAttribute("style") ?? "").not.toMatch(
+            /width/,
+        );
+
+        inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+    });
+
+    it("shows no token count until the server reports one", async () => {
+        const inFlight = deferred();
+        api.createVectorization.mockReturnValue(inFlight.promise);
+        api.getImageProgress.mockResolvedValue({
+            n: 1,
+            image_index: 0,
+            step: 0,
+            total_steps: 4096,
+        });
+        await openApp();
+
+        await fireEvent.click(vectorizeButton());
+
+        await waitFor(() => expect(api.getImageProgress).toHaveBeenCalled(), {
+            timeout: 3000,
+        });
+        const label = screen
+            .getByRole("progressbar")
+            .parentElement.querySelector(".progress-label");
+        expect(label.textContent).not.toMatch(/tokens/);
+        expect(label.textContent).not.toMatch(/%/);
+        expect(screen.getByRole("progressbar").getAttribute("aria-label")).toBe(
+            "vectorize progress",
+        );
+
+        inFlight.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+        await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+    });
+
+    it("cancels through the image cancel route", async () => {
+        api.createVectorization.mockImplementation(
+            (_params, signal) =>
+                new Promise((_, reject) =>
+                    signal.addEventListener("abort", () =>
+                        reject(Object.assign(new Error("aborted"), { name: "AbortError" })),
+                    ),
+                ),
+        );
+        await openApp();
+        await fireEvent.click(vectorizeButton());
+        await waitFor(() => expect(api.createVectorization).toHaveBeenCalled());
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+
+        await waitFor(() => expect(api.cancelImage).toHaveBeenCalled());
+        expect(api.cancelImage.mock.calls[0][0]).toBe(
+            api.createVectorization.mock.calls[0][0].request_id,
+        );
+        expect(api.cancelVideo).not.toHaveBeenCalled();
+        expect(api.cancelAudio).not.toHaveBeenCalled();
+        await waitFor(() => expect(vectorizeButton()).toBeTruthy());
+        expect(db.addGeneration).not.toHaveBeenCalled();
+        expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("shows the server's reason when it refuses", async () => {
+        api.createVectorization.mockRejectedValue(
+            new Error("image is 9000x9000, larger than the 4096px limit"),
+        );
+        await openApp();
+
+        await fireEvent.click(vectorizeButton());
+
+        expect((await screen.findByRole("alert")).textContent).toMatch(/9000x9000/);
+        expect(playCue).toHaveBeenCalledWith("error");
+        expect(db.addGeneration).not.toHaveBeenCalled();
+        await waitFor(() => expect(vectorizeButton()).toBeTruthy());
     });
 });

@@ -81,6 +81,7 @@ describe("splitBackends", () => {
         minimaxh3video: { media: "video" },
         pockettts: { media: "audio" },
         kandinskyimagesr: { media: "upscale" },
+        unlimitedsvg: { media: "vector" },
     };
 
     it("sorts audio backends into their own group", () => {
@@ -91,6 +92,7 @@ describe("splitBackends", () => {
             video: [],
             audio: ["pockettts"],
             upscale: [],
+            vector: [],
         });
     });
 
@@ -102,6 +104,19 @@ describe("splitBackends", () => {
             video: [],
             audio: [],
             upscale: ["kandinskyimagesr"],
+            vector: [],
+        });
+    });
+
+    it("sorts vector backends into their own group", () => {
+        expect(
+            splitBackends(["unlimitedsvg", "qwenimage21"], capabilities),
+        ).toEqual({
+            image: ["qwenimage21"],
+            video: [],
+            audio: [],
+            upscale: [],
+            vector: ["unlimitedsvg"],
         });
     });
 
@@ -115,6 +130,7 @@ describe("splitBackends", () => {
             video: ["minimaxh3video"],
             audio: [],
             upscale: [],
+            vector: [],
         });
     });
 
@@ -124,6 +140,7 @@ describe("splitBackends", () => {
             video: [],
             audio: [],
             upscale: [],
+            vector: [],
         });
     });
 

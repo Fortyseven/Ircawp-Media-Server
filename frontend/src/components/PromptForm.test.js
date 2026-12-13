@@ -72,6 +72,21 @@ const capabilities = {
             max_output_edge: 8192,
         },
     },
+    unlimitedsvg: {
+        media: "vector",
+        cfg: false,
+        cfg_experimental: false,
+        seed: false,
+        steps: false,
+        negative_prompt: false,
+        schedulers: [],
+        vector: {
+            temperature: [0, 1],
+            default_temperature: 0,
+            max_new_tokens: 30000,
+            max_seconds: 600,
+        },
+    },
     pockettts: {
         media: "audio",
         cfg: false,
@@ -966,5 +981,235 @@ describe("PromptForm · upscale mode", () => {
         expect(field("aspect")).not.toBeNull();
         expect(field("scale")).toBeNull();
         expect(screen.getByPlaceholderText(/prompt here/i)).toBeTruthy();
+    });
+});
+
+describe("PromptForm · vectorize mode", () => {
+    const withVectorizer = (props) =>
+        mount({
+            backends: ["unlimitedsvg", "kandinskyimagesr", "minimaxh3video", "qwenimage21"],
+            ...props,
+        });
+
+    function queueSource(binIds = ["src1"], settings = {}) {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: binIds.map((binId) => ({ binId })),
+                settings: { model: "unlimitedsvg", ...settings },
+            }),
+        );
+    }
+
+    async function vectorForm(props) {
+        const form = withVectorizer(props);
+        await pickModel(form.modelSelect, "unlimitedsvg");
+        return form;
+    }
+
+    const vectorizeButton = () =>
+        screen.getByRole("button", { name: /^vectorize$/i });
+
+    it("lists vectorizers in their own group, apart from upscalers", () => {
+        const { modelSelect } = withVectorizer();
+
+        const group = modelSelect().querySelector('optgroup[label="vectorize"]');
+        expect(group).not.toBeNull();
+        expect([...group.querySelectorAll("option")].map((o) => o.value)).toEqual([
+            "unlimitedsvg",
+        ]);
+        const upscale = modelSelect().querySelector('optgroup[label="upscale"]');
+        expect(
+            [...upscale.querySelectorAll("option")].map((o) => o.value),
+        ).toEqual(["kandinskyimagesr"]);
+    });
+
+    it("hides the prompt, rewrite and every sampling, size and count control", async () => {
+        await vectorForm();
+
+        expect(screen.queryByPlaceholderText(/prompt here|scene|describe/i)).toBeNull();
+        expect(screen.queryByRole("textbox")).toBeNull();
+        expect(screen.queryByText("rewrite prompt")).toBeNull();
+        expect(field("template")).toBeNull();
+        expect(field("aspect")).toBeNull();
+        expect(field("output")).toBeNull();
+        expect(field("size")).toBeNull();
+        expect(field("images")).toBeNull();
+        expect(field("seed")).toBeNull();
+        expect(field("steps")).toBeNull();
+        expect(field("scheduler")).toBeNull();
+        expect(field("cfg")).toBeNull();
+        expect(field("negative")).toBeNull();
+        expect(field("scale")).toBeNull();
+        expect(field("creativity")).toBeNull();
+        expect(field("seconds")).toBeNull();
+        expect(field("temperature")).not.toBeNull();
+    });
+
+    it("tells the user to drop the image to vectorize", async () => {
+        await vectorForm();
+
+        expect(screen.getByText(/drop the image to vectorize here from the media bin/i)).toBeTruthy();
+    });
+
+    it("cannot submit without a source image", async () => {
+        await vectorForm();
+        expect(vectorizeButton().disabled).toBe(true);
+    });
+
+    it("enables the button once an image is queued, without any prompt", async () => {
+        queueSource(["src1"]);
+        await vectorForm();
+
+        expect(vectorizeButton().disabled).toBe(false);
+    });
+
+    it("shows a busy, disabled button while generating", async () => {
+        queueSource(["src1"]);
+        const form = withVectorizer();
+        await pickModel(form.modelSelect, "unlimitedsvg");
+        await form.rerender({ generating: true });
+
+        expect(screen.queryByRole("button", { name: /^vectorize$/i })).toBeNull();
+        const busy = screen.getByRole("button", { name: /^vectorizing…$/i });
+        expect(busy.disabled).toBe(true);
+    });
+
+    it("offers a temperature slider on the advertised range, starting at the server default", async () => {
+        await vectorForm();
+
+        const temperature = field("temperature");
+        expect(temperature.type).toBe("range");
+        expect(temperature.min).toBe("0");
+        expect(temperature.max).toBe("1");
+        expect(temperature.step).toBe("0.05");
+        expect(Number(temperature.value)).toBe(0);
+        expect(screen.getByText(/deterministic/i)).toBeTruthy();
+    });
+
+    it("takes the temperature range and default from the capabilities", async () => {
+        const custom = structuredClone(capabilities);
+        custom.unlimitedsvg.vector.temperature = [0, 0.8];
+        custom.unlimitedsvg.vector.default_temperature = 0.4;
+        await vectorForm({ capabilities: custom });
+
+        const temperature = field("temperature");
+        expect(temperature.min).toBe("0");
+        expect(temperature.max).toBe("0.8");
+        expect(Number(temperature.value)).toBe(0.4);
+    });
+
+    it("falls back to 0 within [0, 1] when the capability lacks the fields", async () => {
+        const bare = structuredClone(capabilities);
+        bare.unlimitedsvg.vector = {};
+        await vectorForm({ capabilities: bare });
+
+        const temperature = field("temperature");
+        expect(temperature.min).toBe("0");
+        expect(temperature.max).toBe("1");
+        expect(Number(temperature.value)).toBe(0);
+    });
+
+    it("falls back the same way when there is no vector capability at all", async () => {
+        const bare = structuredClone(capabilities);
+        delete bare.unlimitedsvg.vector;
+        await vectorForm({ capabilities: bare });
+
+        const temperature = field("temperature");
+        expect(temperature.min).toBe("0");
+        expect(temperature.max).toBe("1");
+        expect(Number(temperature.value)).toBe(0);
+    });
+
+    it("submits only the vector kind, model and image when the slider was not touched", async () => {
+        queueSource(["src1"]);
+        const { ongenerate } = await vectorForm();
+
+        await fireEvent.click(vectorizeButton());
+
+        expect(ongenerate).toHaveBeenCalledTimes(1);
+        const params = ongenerate.mock.calls[0][0];
+        expect(params.kind).toBe("vector");
+        expect(params.model).toBe("unlimitedsvg");
+        expect(params.image).toBe("data:test/src1");
+        expect(params.temperature).toBeUndefined();
+        for (const key of Object.keys(params)) {
+            expect(["kind", "model", "image", "temperature"]).toContain(key);
+        }
+    });
+
+    it("sends the temperature the user chose", async () => {
+        queueSource(["src1"]);
+        const { ongenerate } = await vectorForm();
+
+        await fireEvent.input(field("temperature"), { target: { value: "0.35" } });
+        await fireEvent.click(vectorizeButton());
+
+        expect(ongenerate.mock.calls[0][0]).toEqual({
+            kind: "vector",
+            model: "unlimitedsvg",
+            image: "data:test/src1",
+            temperature: 0.35,
+        });
+    });
+
+    it("sends a user-chosen temperature of 0 as 0, not as unset", async () => {
+        queueSource(["src1"]);
+        const custom = structuredClone(capabilities);
+        custom.unlimitedsvg.vector.default_temperature = 0.5;
+        const { ongenerate } = await vectorForm({ capabilities: custom });
+
+        await fireEvent.input(field("temperature"), { target: { value: "0" } });
+        await fireEvent.click(vectorizeButton());
+
+        expect(ongenerate.mock.calls[0][0].temperature).toBe(0);
+    });
+
+    it("sends the cropped source when the queued source carries a crop", async () => {
+        localStorage.setItem(
+            "ircawp-media-draft",
+            JSON.stringify({
+                prompt: "",
+                images: [
+                    { binId: "src1", crop: { x: 0.25, y: 0.25, w: 0.5, h: 0.5 } },
+                ],
+                settings: { model: "unlimitedsvg" },
+            }),
+        );
+        const { ongenerate } = await vectorForm();
+
+        await fireEvent.click(vectorizeButton());
+
+        expect(ongenerate.mock.calls[0][0].image).toBe("data:test/src1#cropped");
+    });
+
+    it("only vectorizes the first of several queued images, and says so", async () => {
+        queueSource(["a", "b"]);
+        const { ongenerate } = await vectorForm();
+
+        expect(screen.getByText(/only the first image is vectorized/i)).toBeTruthy();
+        await fireEvent.click(vectorizeButton());
+        expect(ongenerate.mock.calls[0][0].image).toBe("data:test/a");
+    });
+
+    it("a new drop from the media bin replaces the source", async () => {
+        queueSource(["old"]);
+        const form = await vectorForm();
+
+        form.component.addBinIds(["new"]);
+        await fireEvent.click(vectorizeButton());
+
+        expect(form.ongenerate.mock.calls[0][0].image).toBe("data:test/new");
+    });
+
+    it("leaves image mode untouched after switching back", async () => {
+        const form = await vectorForm();
+        await pickModel(form.modelSelect, "qwenimage21");
+
+        expect(field("aspect")).not.toBeNull();
+        expect(field("temperature")).toBeNull();
+        expect(screen.getByPlaceholderText(/prompt here/i)).toBeTruthy();
+        expect(screen.getByRole("button", { name: /^generate$/i })).toBeTruthy();
     });
 });

@@ -134,6 +134,8 @@
     // server's configured default"; see `effectiveFactor` / `effectiveLevel`.
     let upscaleFactor = $state(initialDraftSettings.upscaleFactor ?? "");
     let upscaleCreativity = $state(initialDraftSettings.upscaleCreativity ?? "");
+    // Vectorize-mode temperature; null means "the server default".
+    let temperaturePicked = $state(null);
     // Pixel size of the queued source, probed from its data URL.
     let sourceSize = $state(null);
     let aspectRatio = $state(
@@ -176,6 +178,19 @@
     const isAudio = $derived(activeCaps.media === "audio");
     // An upscaler takes exactly one image and no prompt, size or sampling knobs.
     const isUpscale = $derived(activeCaps.media === "upscale");
+    // A vectorizer is the same shape of tool: one image in, no prompt.
+    const isVector = $derived(activeCaps.media === "vector");
+    const singleImageTool = $derived(isUpscale || isVector);
+    const vectorTemperature = $derived({
+        min: activeCaps.vector?.temperature?.[0] ?? 0,
+        max: activeCaps.vector?.temperature?.[1] ?? 1,
+        fallback: activeCaps.vector?.default_temperature ?? 0,
+    });
+    const effectiveTemperature = $derived(
+        temperaturePicked === null
+            ? vectorTemperature.fallback
+            : temperaturePicked,
+    );
     const backendGroups = $derived(splitBackends(backends, capabilities));
     const upscale = $derived(upscaleSettings(activeCaps));
     const effectiveFactor = $derived(
@@ -192,20 +207,21 @@
     const effectiveLevel = $derived(
         creativityPicked ? Number(upscaleCreativity) : upscale.defaultCreativity,
     );
-    const upscaleSource = $derived(images[0] ?? null);
+    // The single queued source image (single-image tools: upscale, vectorize).
+    const toolSource = $derived(images[0] ?? null);
     // A crop shrinks the source before it reaches the server, so the
     // output-size preview and limit warning use the cropped size.
-    const upscaleSourceCrop = $derived(upscaleSource?.crop ?? null);
+    const toolSourceCrop = $derived(toolSource?.crop ?? null);
     const effectiveSourceSize = $derived(
         sourceSize
             ? {
                   width: Math.max(
                       1,
-                      Math.round(sourceSize.width * (upscaleSourceCrop?.w ?? 1)),
+                      Math.round(sourceSize.width * (toolSourceCrop?.w ?? 1)),
                   ),
                   height: Math.max(
                       1,
-                      Math.round(sourceSize.height * (upscaleSourceCrop?.h ?? 1)),
+                      Math.round(sourceSize.height * (toolSourceCrop?.h ?? 1)),
                   ),
               }
             : null,
@@ -300,17 +316,19 @@
     const canSubmit = $derived(
         !generating &&
             !prompting &&
-            (isUpscale
-                ? upscaleSource !== null && !upscaleTooLarge
-                : finalPrompt.trim() !== "" &&
-                  (!isVideo || (secondsValid && outputValid)) &&
-                  (!isAudio || (textValid && speedValid))),
+            (isVector
+                ? toolSource !== null
+                : isUpscale
+                  ? toolSource !== null && !upscaleTooLarge
+                  : finalPrompt.trim() !== "" &&
+                    (!isVideo || (secondsValid && outputValid)) &&
+                    (!isAudio || (textValid && speedValid))),
     );
 
     // Read the queued source's pixel size so the form can show the output size
     // and warn about the server's cap before a request is sent.
     $effect(() => {
-        const entry = isUpscale && upscaleSource ? getEntry(upscaleSource.binId) : null;
+        const entry = isUpscale && toolSource ? getEntry(toolSource.binId) : null;
         sourceSize = null;
         if (!entry?.dataUrl) return;
         let stale = false;
@@ -559,18 +577,27 @@
             });
             return;
         }
-        if (isUpscale) {
-            if (!upscaleSource) return;
+        if (singleImageTool) {
+            if (!toolSource) return;
             // Resolve the tray item to a data URL, applying its crop if any.
-            const [imageUrl] = await resolveTrayImages([upscaleSource]);
+            const [imageUrl] = await resolveTrayImages([toolSource]);
             if (!imageUrl) return;
-            ongenerate({
-                kind: "upscale",
-                model: model || undefined,
-                image: imageUrl,
-                upscaleFactor: effectiveFactor,
-                creativity: effectiveLevel,
-            });
+            ongenerate(
+                isVector
+                    ? {
+                          kind: "vector",
+                          model: model || undefined,
+                          image: imageUrl,
+                          temperature: temperaturePicked ?? undefined,
+                      }
+                    : {
+                          kind: "upscale",
+                          model: model || undefined,
+                          image: imageUrl,
+                          upscaleFactor: effectiveFactor,
+                          creativity: effectiveLevel,
+                      },
+            );
             return;
         }
         if (isVideo) {
@@ -636,8 +663,8 @@
     }
 
     export function addBinIds(ids) {
-        // An upscaler works on one image: a new drop replaces the old one.
-        images = isUpscale
+        // A single-image tool: a new drop replaces the old one.
+        images = singleImageTool
             ? ids.length
                 ? [{ binId: ids[ids.length - 1] }]
                 : images
@@ -670,7 +697,7 @@
         submit();
     }}
 >
-    {#if !isAudio && !isUpscale}
+    {#if !isAudio && !singleImageTool}
     <div class="template-pick">
         <label class="field">
             <span class="label mono">template</span>
@@ -707,7 +734,7 @@
     </div>
     {/if}
 
-    {#if !isUpscale}
+    {#if !singleImageTool}
     <label class="field">
         <span class="label mono">{isAudio ? "text" : "prompt"}</span>
         <textarea
@@ -766,14 +793,18 @@
         disabled={!canSubmit}
     >
         {generating
-            ? isUpscale
-                ? "upscaling…"
-                : "developing…"
+            ? isVector
+                ? "vectorizing…"
+                : isUpscale
+                  ? "upscaling…"
+                  : "developing…"
             : prompting
               ? "Describing..."
               : isAudio
                 ? "speak"
-                : isUpscale
+                : isVector
+                  ? "vectorize"
+                  : isUpscale
                   ? "upscale"
                   : isVideo
                   ? keyframes.length
@@ -857,17 +888,21 @@
             onbinids={addBinIds}
             labels={isVideo
                 ? ["first frame", "last frame"]
-                : isUpscale
+                : singleImageTool
                   ? ["source"]
                   : []}
             dropHint={isVideo
                 ? "drop up to two keyframes here from the media bin (first, last)"
-                : isUpscale
-                  ? "drop the image to upscale here from the media bin"
-                  : undefined}
+                : isVector
+                  ? "drop the image to vectorize here from the media bin"
+                  : isUpscale
+                    ? "drop the image to upscale here from the media bin"
+                    : undefined}
         />
-        {#if isUpscale && images.length > 1}
-            <p class="hint mono">only the first image is upscaled</p>
+        {#if singleImageTool && images.length > 1}
+            <p class="hint mono">
+                only the first image is {isVector ? "vectorized" : "upscaled"}
+            </p>
         {/if}
         {#if isVideo && images.length > MAX_KEYFRAMES}
             <p class="hint mono">
@@ -876,7 +911,7 @@
         {/if}
     {/if}
 
-    {#if !isAudio && !isUpscale}
+    {#if !isAudio && !singleImageTool}
     <div class="rewrite-row">
         {#if !isVideo}
             <label class="rewrite-toggle">
@@ -929,7 +964,7 @@
                     disabled={generating}
                 >
                     <option value="">default ({defaultBackend || "…"})</option>
-                    {#if backendGroups.video.length || backendGroups.audio.length || backendGroups.upscale.length}
+                    {#if backendGroups.video.length || backendGroups.audio.length || backendGroups.upscale.length || backendGroups.vector.length}
                         <optgroup label="image">
                             {#each backendGroups.image as b}
                                 <option value={b}>{b}</option>
@@ -956,6 +991,13 @@
                                 {/each}
                             </optgroup>
                         {/if}
+                        {#if backendGroups.vector.length}
+                            <optgroup label="vectorize">
+                                {#each backendGroups.vector as b}
+                                    <option value={b}>{b}</option>
+                                {/each}
+                            </optgroup>
+                        {/if}
                     {:else}
                         {#each backends as b}
                             <option value={b}>{b}</option>
@@ -977,7 +1019,7 @@
             {/if}
         </div>
 
-        {#if !isVideo && !isAudio && !isUpscale}
+        {#if !isVideo && !isAudio && !singleImageTool}
             <label class="field">
                 <span class="label mono">images</span>
                 <select
@@ -1079,6 +1121,25 @@
                         upscale.creativityMin,
                         upscale.creativityMax,
                     )}
+                </span>
+            </label>
+        {:else if isVector}
+            <label class="field grow">
+                <span class="label mono">temperature</span>
+                <input
+                    type="range"
+                    min={vectorTemperature.min}
+                    max={vectorTemperature.max}
+                    step="0.05"
+                    value={effectiveTemperature}
+                    oninput={(e) =>
+                        (temperaturePicked = Number(e.currentTarget.value))}
+                    disabled={generating}
+                    aria-label="Temperature"
+                />
+                <span class="hint mono">
+                    {effectiveTemperature} · 0 is deterministic, higher varies
+                    the result
                 </span>
             </label>
         {:else if isVideo}

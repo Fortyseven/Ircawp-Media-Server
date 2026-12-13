@@ -14,6 +14,7 @@
     const isVideo = $derived(result?.kind === "video");
     const isAudio = $derived(result?.kind === "audio");
     const isUpscale = $derived(result?.kind === "upscale");
+    const isVector = $derived(result?.kind === "vector");
     // Generated speech lives in history as a Blob, like video.
     let audioUrl = $state(null);
     let audioEl = $state(null);
@@ -398,6 +399,10 @@
         return `data:${img.mime ?? "image/png"};base64,${img.b64_json}`;
     }
 
+    function svgUrl(svg) {
+        return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    }
+
     function imageExtension(img) {
         const subtype = (img.mime ?? "image/png").split("/")[1] ?? "png";
         return subtype === "jpeg" ? "jpg" : subtype.split("+")[0];
@@ -463,6 +468,14 @@
                         .height}</span
                 >
             {/if}
+        {/if}
+        {#if isVector}
+            <span
+                >SVG · {result.images[0].width}×{result.images[0]
+                    .height}{result.temperature !== undefined
+                    ? ` · temperature ${result.temperature}`
+                    : ""}</span
+            >
         {/if}
         {#if isAudio}
             {#if result.voice}<span>{result.voice}</span>{/if}
@@ -647,6 +660,15 @@
                         >
                             copy
                         </button>
+                        {#if img.svg}
+                            <a
+                                class="dl"
+                                href={svgUrl(img.svg)}
+                                download="ircawp-{result.created}-{i + 1}.svg"
+                            >
+                                download svg
+                            </a>
+                        {/if}
                         <a
                             class="dl"
                             href={imageUrl(img)}

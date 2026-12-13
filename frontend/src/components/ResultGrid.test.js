@@ -284,3 +284,106 @@ describe("ResultGrid · upscale", () => {
         );
     });
 });
+
+describe("ResultGrid · vector", () => {
+    const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0 0L10 6" fill="#f00"/></svg>';
+    const svgHref = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+    const vectorResult = (overrides = {}) => ({
+        kind: "vector",
+        model: "unlimitedsvg",
+        prompt: "",
+        temperature: 0.3,
+        sourceImage: "data:image/png;base64,SRC",
+        created: 1700000000,
+        images: [{ svg: SVG, b64_json: "PREVIEW", width: 1000, height: 600 }],
+        ...overrides,
+    });
+    const downloads = (container) =>
+        [...container.querySelectorAll(".shot a[download]")];
+
+    it("shows the PNG preview as the image and has no prompt line", () => {
+        const { container } = render(ResultGrid, { result: vectorResult() });
+
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,PREVIEW",
+        );
+        expect(container.querySelector(".prompt-line")).toBeNull();
+    });
+
+    it("summarises the format, the source size and the temperature", () => {
+        render(ResultGrid, { result: vectorResult() });
+
+        expect(screen.getByText("SVG · 1000×600 · temperature 0.3")).toBeTruthy();
+    });
+
+    it("leaves out the temperature when none was set", () => {
+        render(ResultGrid, { result: vectorResult({ temperature: undefined }) });
+
+        expect(screen.getByText("SVG · 1000×600")).toBeTruthy();
+        expect(screen.queryByText(/temperature/i)).toBeNull();
+    });
+
+    it("still shows a temperature of zero", () => {
+        render(ResultGrid, { result: vectorResult({ temperature: 0 }) });
+
+        expect(screen.getByText("SVG · 1000×600 · temperature 0")).toBeTruthy();
+    });
+
+    it("offers the SVG as a download next to the PNG preview", () => {
+        const { container } = render(ResultGrid, { result: vectorResult() });
+
+        const svgLink = screen.getByRole("link", { name: /svg/i });
+        expect(svgLink.getAttribute("download")).toBe("ircawp-1700000000-1.svg");
+        expect(svgLink.getAttribute("href")).toBe(svgHref(SVG));
+
+        const png = downloads(container).find((a) =>
+            a.getAttribute("download").endsWith(".png"),
+        );
+        expect(png.getAttribute("download")).toBe("ircawp-1700000000-1.png");
+        expect(png.getAttribute("href")).toBe("data:image/png;base64,PREVIEW");
+    });
+
+    it("gives every image its own SVG download", () => {
+        render(ResultGrid, {
+            result: vectorResult({
+                images: [
+                    { svg: SVG, b64_json: "ONE", width: 1000, height: 600 },
+                    { svg: "<svg>two</svg>", b64_json: "TWO", width: 1000, height: 600 },
+                ],
+            }),
+        });
+
+        const links = screen.getAllByRole("link", { name: /svg/i });
+        expect(links.map((a) => a.getAttribute("download"))).toEqual([
+            "ircawp-1700000000-1.svg",
+            "ircawp-1700000000-2.svg",
+        ]);
+        expect(links[1].getAttribute("href")).toBe(svgHref("<svg>two</svg>"));
+    });
+
+    it("compares against the original while z is held", async () => {
+        const { container } = render(ResultGrid, { result: vectorResult() });
+
+        await fireEvent.keyDown(window, { key: "z" });
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,SRC",
+        );
+        await fireEvent.keyUp(window, { key: "z" });
+        expect(container.querySelector(".shot img").getAttribute("src")).toBe(
+            "data:image/png;base64,PREVIEW",
+        );
+    });
+
+    it("gives other kinds no SVG download", () => {
+        render(ResultGrid, {
+            result: {
+                model: "qwenimage21",
+                prompt: "a fox",
+                created: 1700000000,
+                images: [{ b64_json: "AAAA" }],
+            },
+        });
+
+        expect(screen.queryByRole("link", { name: /svg/i })).toBeNull();
+    });
+});

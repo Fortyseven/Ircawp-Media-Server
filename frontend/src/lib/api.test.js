@@ -4,6 +4,7 @@ import {
     cancelVideo,
     createSpeech,
     createUpscale,
+    createVectorization,
     createVideo,
     createVoice,
     getAudioProgress,
@@ -78,6 +79,73 @@ describe("createUpscale", () => {
 
         await expect(createUpscale({ image: "data:x" })).rejects.toThrow(
             "x4 of a 3000x100 image is 12000px",
+        );
+    });
+});
+
+describe("createVectorization", () => {
+    it("posts to /images/vectorizations with the API's field names", async () => {
+        const response = {
+            created: 1,
+            data: [
+                { svg: "<svg/>", b64_json: "AAAA", width: 64, height: 32 },
+            ],
+        };
+        fetchMock.mockResolvedValue(jsonResponse(response));
+
+        const res = await createVectorization({
+            request_id: "r1",
+            model: "unlimitedsvg",
+            image: "data:image/png;base64,AAA",
+            temperature: 0.4,
+        });
+
+        const { url, options, body } = lastCall();
+        expect(url).toBe("/images/vectorizations");
+        expect(options.method).toBe("POST");
+        expect(body).toEqual({
+            request_id: "r1",
+            model: "unlimitedsvg",
+            image: { image_url: "data:image/png;base64,AAA" },
+            temperature: 0.4,
+        });
+        expect(res).toEqual(response);
+    });
+
+    it("sends temperature 0 (falsy but meaningful) and omits unset fields", async () => {
+        fetchMock.mockResolvedValue(jsonResponse({ created: 1, data: [] }));
+
+        await createVectorization({ image: "data:x", temperature: 0 });
+
+        expect(lastCall().body).toEqual({
+            image: { image_url: "data:x" },
+            temperature: 0,
+        });
+    });
+
+    it.each([
+        ["undefined", undefined],
+        ["NaN", NaN],
+        ["Infinity", Infinity],
+        ["an empty string", ""],
+        ["null", null],
+        ["a numeric string", "0.5"],
+    ])("omits temperature when it is %s", async (_label, temperature) => {
+        fetchMock.mockResolvedValue(jsonResponse({ created: 1, data: [] }));
+
+        await createVectorization({ image: "data:x", temperature });
+
+        expect(lastCall().body).toEqual({ image: { image_url: "data:x" } });
+        expect(lastCall().body).not.toHaveProperty("temperature");
+    });
+
+    it("surfaces the server's reason for a rejected request", async () => {
+        fetchMock.mockResolvedValue(
+            jsonResponse({ detail: "image is too large to vectorize" }, 400),
+        );
+
+        await expect(createVectorization({ image: "data:x" })).rejects.toThrow(
+            "image is too large to vectorize",
         );
     });
 });
@@ -252,57 +320,75 @@ describe("getBackends", () => {
     describe("guard against media kinds the UI cannot drive", () => {
         const payload = () => ({
             default: "flux",
-            backends: ["flux", "wan", "tts", "esrgan", "svgtracer"],
+            backends: ["flux", "wan", "tts", "esrgan", "svgtracer", "holo"],
             capabilities: {
                 flux: { media: "image", sizes: ["1024x1024"] },
                 wan: { media: "video", max_seconds: 5 },
                 tts: { media: "audio", voices: true },
                 esrgan: { media: "upscale", factors: [2, 4] },
                 svgtracer: { media: "vector", formats: ["svg"] },
+                holo: { media: "hologram" },
             },
         });
 
         it("exports exactly the drivable media kinds", () => {
             expect([...UI_MEDIA_KINDS].sort()).toEqual(
-                ["audio", "image", "upscale", "video"],
+                ["audio", "image", "upscale", "vector", "video"],
             );
         });
 
-        it("drops vector backends from backends and capabilities, leaving the rest untouched", async () => {
+        it("keeps vector backends and drops only unknown kinds, leaving the rest untouched", async () => {
             fetchMock.mockResolvedValue(jsonResponse(payload()));
 
             const res = await getBackends();
 
             const expected = payload();
-            delete expected.capabilities.svgtracer;
-            expected.backends = ["flux", "wan", "tts", "esrgan"];
+            delete expected.capabilities.holo;
+            expected.backends = ["flux", "wan", "tts", "esrgan", "svgtracer"];
             expect(res).toEqual(expected);
-            expect(res.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
-            expect(res.capabilities).not.toHaveProperty("svgtracer");
+            expect(res.backends).toEqual([
+                "flux",
+                "wan",
+                "tts",
+                "esrgan",
+                "svgtracer",
+            ]);
+            expect(res.capabilities.svgtracer).toEqual({
+                media: "vector",
+                formats: ["svg"],
+            });
+            expect(res.capabilities).not.toHaveProperty("holo");
             expect(res.default).toBe("flux");
         });
 
-        it("drops unknown future media kinds the same way", async () => {
+        it("drops unknown future media kinds", async () => {
             const body = payload();
-            body.backends.push("holo");
-            body.capabilities.holo = { media: "hologram" };
+            body.backends.push("holo2");
+            body.capabilities.holo2 = { media: "smell" };
             fetchMock.mockResolvedValue(jsonResponse(body));
 
             const res = await getBackends();
 
-            expect(res.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
+            expect(res.backends).toEqual([
+                "flux",
+                "wan",
+                "tts",
+                "esrgan",
+                "svgtracer",
+            ]);
             expect(res.capabilities).not.toHaveProperty("holo");
-            expect(res.capabilities).not.toHaveProperty("svgtracer");
+            expect(res.capabilities).not.toHaveProperty("holo2");
+            expect(res.capabilities).toHaveProperty("svgtracer");
         });
 
         it("keeps a backend with no capabilities entry or no media field", async () => {
             fetchMock.mockResolvedValue(
                 jsonResponse({
                     default: "old",
-                    backends: ["old", "nomedia", "svgtracer", "flux"],
+                    backends: ["old", "nomedia", "holo", "flux"],
                     capabilities: {
                         nomedia: { sizes: ["512x512"] },
-                        svgtracer: { media: "vector" },
+                        holo: { media: "hologram" },
                         flux: { media: "image" },
                     },
                 }),
@@ -352,20 +438,26 @@ describe("getBackends", () => {
 
             expect(shared).toEqual(snapshot);
             expect(second).toEqual(first);
-            expect(first.backends).toEqual(["flux", "wan", "tts", "esrgan"]);
+            expect(first.backends).toEqual([
+                "flux",
+                "wan",
+                "tts",
+                "esrgan",
+                "svgtracer",
+            ]);
             expect(first.backends).not.toBe(shared.backends);
             expect(first.capabilities).not.toBe(shared.capabilities);
         });
 
         it("returns the server's default as sent even if it is undrivable", async () => {
             const body = payload();
-            body.default = "svgtracer";
+            body.default = "holo";
             fetchMock.mockResolvedValue(jsonResponse(body));
 
             const res = await getBackends();
 
-            expect(res.default).toBe("svgtracer");
-            expect(res.backends).not.toContain("svgtracer");
+            expect(res.default).toBe("holo");
+            expect(res.backends).not.toContain("holo");
         });
     });
 });
