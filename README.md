@@ -173,7 +173,7 @@ Available backends (set via `model` field or `config.yml`):
 
 - `kandinskyimagesr` — **upscaler** (served by `/images/upscales`): Kandinsky-ImageSR-2.0, one-step tiled super-resolution (x1 enhance, x2, x4, creativity 0-8), bf16 from a local bundle (~7.5 GiB resident, ~11 GiB peak on an RTX 4090); MIT-licensed model with an Apache-2.0 VAE; needs `scripts/download_kandinsky_imagesr.py` (see [docs/KANDINSKY-IMAGESR.md](docs/KANDINSKY-IMAGESR.md))
 
-- `unlimitedsvg` — **vectorizer** (served by `/images/vectorizations`): baidu/Unlimited-SVG, a DeepSeek-OCR-based image-to-SVG model, bf16 from a local directory (~12.7 GiB VRAM, ~107 tokens/s on an RTX 4090); MIT-licensed; runs on a vendored, patched copy of the model code (see [docs/UNLIMITEDSVG.md](docs/UNLIMITEDSVG.md))
+- `unlimitedsvg` — **vectorizer** (served by `/images/vectorizations`): baidu/Unlimited-SVG, a DeepSeek-OCR-based image-to-SVG model, bf16 from a local directory (~12.7 GiB VRAM, ~107 tokens/s on an RTX 4090); MIT-licensed; runs on a vendored, patched copy of the model code; needs `scripts/download_unlimitedsvg.py` (see [docs/UNLIMITEDSVG.md](docs/UNLIMITEDSVG.md))
 
 - `pockettts` — **audio** (served by `/audio/speech`): Kyutai Pocket TTS, 100M parameters, CPU-only (never competes for VRAM, never evicts or is evicted by a GPU model), ~3x realtime, 24 kHz mono; eight built-in English voices plus optional cloned voices from `voices:` in config. Voice licences vary per voice (see the [voice catalogue](https://huggingface.co/kyutai/tts-voices))
 
