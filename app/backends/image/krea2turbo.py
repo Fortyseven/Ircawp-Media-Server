@@ -64,7 +64,8 @@ class krea2turbo(MediaBackend):
             raise FileNotFoundError(gguf_path)
         gguf_path = os.path.abspath(gguf_path)
         base_model = backend_config.get("base_model", BASE_MODEL)
-        self.default_steps = int(backend_config.get("steps", DEFAULT_STEPS))
+        # self.default_steps = int(backend_config.get("steps", DEFAULT_STEPS))
+        self.default_steps = DEFAULT_STEPS  # Distilled checkpoints are tuned for 8 steps; don't override.
 
         transformer = Krea2Transformer2DModel.from_single_file(
             _load_gguf_state_dict(gguf_path),
@@ -124,7 +125,9 @@ class krea2turbo(MediaBackend):
         media=[],
     ) -> tuple[str, str]:
         if media:
-            raise ValueError("krea2turbo is text-to-image only; it does not take input images")
+            raise ValueError(
+                "krea2turbo is text-to-image only; it does not take input images"
+            )
 
         if batch_id is not None:
             output_file = f"/tmp/ircawp_generated/{self.model_id}.{batch_id}.png"
@@ -133,7 +136,10 @@ class krea2turbo(MediaBackend):
                 "output_file", f"/tmp/ircawp_generated/{self.model_id}.png"
             )
 
-        steps = int(config.get("steps") or self.default_steps)
+        # steps = int(config.get("steps") or self.default_steps)
+        steps = int(
+            DEFAULT_STEPS
+        )  # Distilled checkpoints are tuned for 8 steps; don't override.
         seed = config.get("seed")
         if seed is None:
             seed = torch.randint(0, 1000000, (1,)).item()
