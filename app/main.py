@@ -19,6 +19,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import httpx
+import logging
 import os
 import re
 import shutil
@@ -78,6 +79,21 @@ from app.models import (
 )
 
 console = Console()
+
+
+class _QuietProgressPolls(logging.Filter):
+    """Drop INFO access-log lines for progress-polling requests.
+
+    The frontend polls the progress endpoints continuously during a
+    generation, which floods the log with one line per poll. Filtering on
+    the formatted message keeps everything else intact.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return "/images/progress" not in record.getMessage()
+
+
+logging.getLogger("uvicorn.access").addFilter(_QuietProgressPolls())
 
 
 def _expand_env(value):
