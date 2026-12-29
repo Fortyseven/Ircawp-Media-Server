@@ -58,6 +58,12 @@
     // frame at the old zoom.
     let zoom = $state({});
     let altHeld = $state(false);
+    // The prompt line clamps to a few lines; when the clamp actually cuts
+    // text the line turns into a button that opens the full prompt in a
+    // dialog. `promptOverflows` is measured, not guessed.
+    let promptModal = $state(false);
+    let promptEl = $state(null);
+    let promptOverflows = $state(false);
     // Ctrl+Space held: clicking zooms (Alt: out). Plain Space held: dragging
     // pans a zoomed picture. `panning` is the drag in progress, if any.
     let zoomArmed = $state(false);
@@ -76,6 +82,23 @@
         outputDimensions = {};
         videoInfo = null;
         audioDuration = null;
+        promptModal = false;
+    });
+
+    // scrollHeight above clientHeight means the clamp is cutting text.
+    // Re-measured when the prompt changes and when the column resizes.
+    $effect(() => {
+        const el = promptEl;
+        result?.prompt;
+        if (!el) return;
+        const measure = () => {
+            promptOverflows = el.scrollHeight > el.clientHeight;
+        };
+        measure();
+        if (typeof ResizeObserver === "undefined") return;
+        const observer = new ResizeObserver(measure);
+        observer.observe(el);
+        return () => observer.disconnect();
     });
 
     // An upscale's before/after sizes are the point of the result, so read the
@@ -314,6 +337,12 @@
     }
 
     function handleKeyDown(event) {
+        // While the prompt dialog is up it owns the keyboard: Escape closes
+        // it and nothing else reaches the zoom tools behind it.
+        if (promptModal) {
+            if (event.key === "Escape") promptModal = false;
+            return;
+        }
         altHeld = event.altKey;
         if (handleCopyKey(event)) return;
 
@@ -340,6 +369,12 @@
             event.preventDefault();
             comparing = true;
         }
+    }
+
+    function handlePromptKeydown(event) {
+        if (event.key !== "Enter" && event.key !== " ") return;
+        event.preventDefault();
+        promptModal = true;
     }
 
     function handleKeyUp(event) {
@@ -783,7 +818,44 @@
     {/if}
 
     {#if !isUpscale && result.prompt}
-        <p class="prompt-line">“{result.prompt}”</p>
+        <p
+            class="prompt-line"
+            class:truncated={promptOverflows}
+            bind:this={promptEl}
+            role="button"
+            tabindex="0"
+            title="click to read the full prompt"
+            onclick={() => (promptModal = true)}
+            onkeydown={handlePromptKeydown}
+        >“{result.prompt}”</p>
+    {/if}
+
+    {#if promptModal && result?.prompt}
+        <div
+            class="modal-backdrop"
+            role="presentation"
+            onclick={(e) => {
+                if (e.currentTarget === e.target) promptModal = false;
+            }}
+        >
+            <div
+                class="prompt-dialog"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="prompt-dialog-title"
+            >
+                <div class="dialog-head">
+                    <h2 id="prompt-dialog-title">prompt</h2>
+                    <button
+                        type="button"
+                        class="dialog-close"
+                        aria-label="Close prompt"
+                        onclick={() => (promptModal = false)}>close</button
+                    >
+                </div>
+                <p class="prompt-full">“{result.prompt}”</p>
+            </div>
+        </div>
     {/if}
 {/if}
 

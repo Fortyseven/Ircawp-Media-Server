@@ -910,3 +910,73 @@ describe("ResultGrid · vector, inline svg", () => {
         expect(drawnSources()).toEqual(["data:image/png;base64,PREVIEW"]);
     });
 });
+
+describe("ResultGrid · prompt line", () => {
+    const LONG = "a very long prompt about a fox in the rain ".repeat(30);
+    const imageResult = (prompt) => ({
+        model: "qwenimage21",
+        prompt,
+        created: 1700000000,
+        images: [{ b64_json: "AAAA" }],
+    });
+
+    it("keeps the whole prompt in the DOM even when it is long", () => {
+        const { container } = render(ResultGrid, { result: imageResult(LONG) });
+
+        // The clamp is visual only: selection, copying and tests still see
+        // the full text.
+        expect(container.querySelector(".prompt-line").textContent).toContain(
+            LONG,
+        );
+    });
+
+    it("opens the full prompt in a dialog when the line is clicked", async () => {
+        const { container } = render(ResultGrid, { result: imageResult(LONG) });
+
+        await fireEvent.click(container.querySelector(".prompt-line"));
+
+        const dialog = screen.getByRole("dialog", { name: "prompt" });
+        expect(dialog.textContent).toContain(LONG);
+    });
+
+    it("opens the dialog from the keyboard too", async () => {
+        const { container } = render(ResultGrid, { result: imageResult(LONG) });
+
+        await fireEvent.keyDown(container.querySelector(".prompt-line"), {
+            key: "Enter",
+        });
+
+        expect(screen.getByRole("dialog", { name: "prompt" })).toBeTruthy();
+    });
+
+    it("closes the dialog with Escape, the close button and the backdrop", async () => {
+        const { container } = render(ResultGrid, { result: imageResult(LONG) });
+        const line = container.querySelector(".prompt-line");
+
+        await fireEvent.click(line);
+        expect(screen.getByRole("dialog", { name: "prompt" })).toBeTruthy();
+
+        await fireEvent.keyDown(window, { key: "Escape" });
+        expect(screen.queryByRole("dialog")).toBeNull();
+
+        await fireEvent.click(line);
+        await fireEvent.click(screen.getByRole("button", { name: "Close prompt" }));
+        expect(screen.queryByRole("dialog")).toBeNull();
+
+        await fireEvent.click(line);
+        await fireEvent.click(document.querySelector(".modal-backdrop"));
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+
+    it("closes the dialog when a new result arrives", async () => {
+        const { container, rerender } = render(ResultGrid, {
+            result: imageResult(LONG),
+        });
+        await fireEvent.click(container.querySelector(".prompt-line"));
+        expect(screen.getByRole("dialog", { name: "prompt" })).toBeTruthy();
+
+        await rerender({ result: imageResult("a short prompt") });
+
+        expect(screen.queryByRole("dialog")).toBeNull();
+    });
+});

@@ -982,6 +982,42 @@ body {
   font-size: 0.85rem;
   color: var(--muted);
   font-style: italic;
+  /* A long prompt clamps to three lines instead of growing to the whole
+     column and pushing the picture out of view; clicking the line opens
+     the full text in a dialog. The full text stays in the DOM. */
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+  overflow: hidden;
+}
+
+/* Only when the clamp actually cuts text does the line read as a control. */
+.prompt-line.truncated {
+  cursor: pointer;
+}
+
+.prompt-line.truncated:hover {
+  color: var(--text);
+}
+
+.prompt-dialog {
+  width: min(100%, 560px);
+  background: var(--panel);
+  border: 1px solid var(--border-bright);
+  border-radius: var(--radius);
+  padding: 1.1rem;
+  box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45);
+}
+
+.prompt-dialog .prompt-full {
+  margin: 0;
+  max-height: 60vh;
+  overflow-y: auto;
+  font-size: 0.9rem;
+  color: var(--text);
+  font-style: italic;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 /* ── media bin ──────────────────────────────────────────────── */
