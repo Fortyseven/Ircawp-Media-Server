@@ -285,6 +285,313 @@ describe("ResultGrid · upscale", () => {
     });
 });
 
+describe("ResultGrid · upscale · copy original size", () => {
+    // Fake images are 512×307 when their src is the source (…base64,SRC)
+    // and 1024×614 for the upscaled output (…base64,OUT), so ×2 divides
+    // back to the source size while a ×4 factor would not.
+    const upscaleResult = (overrides = {}) => ({
+        kind: "upscale",
+        model: "kandinskyimagesr",
+        prompt: "",
+        upscaleFactor: 2,
+        creativity: 4,
+        sourceImage: "data:image/png;base64,SRC",
+        created: 1700000000,
+        images: [{ b64_json: "OUT" }],
+        ...overrides,
+    });
+
+    let restore;
+    let canvases;
+    let drawImage;
+    let clipboardWrite;
+
+    function installFakes({ clipboard = true } = {}) {
+        restore = [];
+        const patch = (obj, key, descriptor) => {
+            const original = Object.getOwnPropertyDescriptor(obj, key);
+            Object.defineProperty(obj, key, { configurable: true, ...descriptor });
+            restore.push(() =>
+                original
+                    ? Object.defineProperty(obj, key, original)
+                    : delete obj[key],
+            );
+        };
+        const proto = HTMLImageElement.prototype;
+        const src = Object.getOwnPropertyDescriptor(proto, "src");
+        patch(proto, "src", {
+            get() {
+                return src.get.call(this);
+            },
+            set(value) {
+                src.set.call(this, value);
+                this._fakeSize = value.includes("SRC")
+                    ? { width: 512, height: 307 }
+                    : { width: 1024, height: 614 };
+                queueMicrotask(() => {
+                    if (!this.isConnected) this.dispatchEvent(new Event("load"));
+                });
+            },
+        });
+        patch(proto, "naturalWidth", { get() { return this._fakeSize?.width ?? 0; } });
+        patch(proto, "naturalHeight", { get() { return this._fakeSize?.height ?? 0; } });
+        canvases = [];
+        drawImage = vi.fn();
+        patch(HTMLCanvasElement.prototype, "getContext", {
+            value() {
+                canvases.push(this);
+                return { drawImage };
+            },
+        });
+        patch(HTMLCanvasElement.prototype, "toBlob", {
+            value(callback, type) {
+                callback(new Blob(["png"], { type }));
+            },
+        });
+        clipboardWrite = vi.fn(() => Promise.resolve());
+        if (clipboard) {
+            patch(navigator, "clipboard", { value: { write: clipboardWrite } });
+            vi.stubGlobal(
+                "ClipboardItem",
+                class {
+                    constructor(items) {
+                        this.items = items;
+                    }
+                },
+            );
+        } else {
+            patch(navigator, "clipboard", { value: undefined });
+        }
+    }
+
+    beforeEach(() => installFakes());
+    afterEach(() => {
+        restore.reverse().forEach((undo) => undo());
+        vi.unstubAllGlobals();
+    });
+
+    const originalSizeButton = () =>
+        screen.getByRole("button", { name: /copy original size/i });
+
+    it("offers the button next to copy and download when the scale is above ×1", () => {
+        render(ResultGrid, { result: upscaleResult() });
+
+        expect(originalSizeButton()).toBeTruthy();
+        expect(screen.getByRole("button", { name: "copy" })).toBeTruthy();
+        expect(screen.getByRole("link", { name: /download/i })).toBeTruthy();
+    });
+
+    it("hides the button at ×1, where the output already is the original size", () => {
+        render(ResultGrid, { result: upscaleResult({ upscaleFactor: 1 }) });
+
+        expect(screen.queryByRole("button", { name: /copy original size/i })).toBeNull();
+    });
+
+    it("hides the button for non-upscale results", () => {
+        render(ResultGrid, {
+            result: {
+                model: "qwenimage21",
+                prompt: "a fox",
+                created: 1700000000,
+                images: [{ b64_json: "AAAA" }],
+            },
+        });
+
+        expect(screen.queryByRole("button", { name: /copy original size/i })).toBeNull();
+    });
+
+    it("copies the whole upscaled image resized back to the original size", async () => {
+        render(ResultGrid, { result: upscaleResult() });
+
+        await fireEvent.click(originalSizeButton());
+
+        expect(await screen.findByText("copied at 512×307")).toBeTruthy();
+        expect(canvases).toHaveLength(1);
+        expect(canvases[0].width).toBe(512);
+        expect(canvases[0].height).toBe(307);
+        expect(drawImage).toHaveBeenCalledTimes(1);
+        const [image, dx, dy, dw, dh] = drawImage.mock.calls[0];
+        expect(image.src).toBe("data:image/png;base64,OUT");
+        expect([dx, dy, dw, dh]).toEqual([0, 0, 512, 307]);
+        expect(clipboardWrite).toHaveBeenCalledTimes(1);
+        const [[item]] = clipboardWrite.mock.calls[0];
+        expect(item.items["image/png"].type).toBe("image/png");
+    });
+
+    it("prefers the probed source size over dividing the output by the factor", async () => {
+        const { container } = render(ResultGrid, {
+            result: upscaleResult({ upscaleFactor: 4 }),
+        });
+        // The displayed <img> reports the output size, as it does in a real
+        // browser; the detached source probe reports 512×307.
+        const img = container.querySelector(".shot img");
+        Object.defineProperty(img, "naturalWidth", { value: 1024 });
+        Object.defineProperty(img, "naturalHeight", { value: 614 });
+        await fireEvent.load(img);
+        expect(await screen.findByText("512×307 → 1024×614")).toBeTruthy();
+
+        await fireEvent.click(originalSizeButton());
+
+        expect(await screen.findByText("copied at 512×307")).toBeTruthy();
+        expect(canvases[0].width).toBe(512);
+        expect(canvases[0].height).toBe(307);
+    });
+
+    it("reports a failed copy as before when the clipboard is unavailable", async () => {
+        restore.reverse().forEach((undo) => undo());
+        installFakes({ clipboard: false });
+        render(ResultGrid, { result: upscaleResult() });
+
+        await fireEvent.click(originalSizeButton());
+
+        expect(
+            await screen.findByText("copy failed: clipboard needs https or localhost"),
+        ).toBeTruthy();
+        expect(clipboardWrite).not.toHaveBeenCalled();
+    });
+});
+
+describe("ResultGrid · upscale · shift+z rescale view", () => {
+    // Same fake sizes as the copy-original-size suite: source 512×307,
+    // output 1024×614, so a ×2 rescale lands on 512×307 in one pass.
+    const upscaleResult = (overrides = {}) => ({
+        kind: "upscale",
+        model: "kandinskyimagesr",
+        prompt: "",
+        upscaleFactor: 2,
+        creativity: 4,
+        sourceImage: "data:image/png;base64,SRC",
+        created: 1700000000,
+        images: [{ b64_json: "OUT" }],
+        ...overrides,
+    });
+    const OUT = "data:image/png;base64,OUT";
+    const SRC = "data:image/png;base64,SRC";
+    const RESCALED = "data:image/png;base64,RESCALED";
+
+    let restore;
+    let drawImage;
+
+    function installFakes() {
+        restore = [];
+        const patch = (obj, key, descriptor) => {
+            const original = Object.getOwnPropertyDescriptor(obj, key);
+            Object.defineProperty(obj, key, { configurable: true, ...descriptor });
+            restore.push(() =>
+                original
+                    ? Object.defineProperty(obj, key, original)
+                    : delete obj[key],
+            );
+        };
+        const proto = HTMLImageElement.prototype;
+        const src = Object.getOwnPropertyDescriptor(proto, "src");
+        patch(proto, "src", {
+            get() {
+                return src.get.call(this);
+            },
+            set(value) {
+                src.set.call(this, value);
+                this._fakeSize = value.includes("SRC")
+                    ? { width: 512, height: 307 }
+                    : { width: 1024, height: 614 };
+                queueMicrotask(() => {
+                    if (!this.isConnected) this.dispatchEvent(new Event("load"));
+                });
+            },
+        });
+        patch(proto, "naturalWidth", { get() { return this._fakeSize?.width ?? 0; } });
+        patch(proto, "naturalHeight", { get() { return this._fakeSize?.height ?? 0; } });
+        drawImage = vi.fn();
+        patch(HTMLCanvasElement.prototype, "getContext", {
+            value() {
+                return { drawImage };
+            },
+        });
+        patch(HTMLCanvasElement.prototype, "toDataURL", {
+            value() {
+                return RESCALED;
+            },
+        });
+    }
+
+    beforeEach(() => installFakes());
+    afterEach(() => {
+        restore.reverse().forEach((undo) => undo());
+        vi.unstubAllGlobals();
+    });
+
+    const shotImg = (container) => container.querySelector(".shot img");
+    async function pressShiftZ() {
+        await fireEvent.keyDown(window, { key: "Z", shiftKey: true });
+    }
+    async function releaseZ() {
+        await fireEvent.keyUp(window, { key: "Z", shiftKey: true });
+    }
+
+    it("shows the 1× rescale while shift+z is held, then restores the output", async () => {
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+        expect(shotImg(container).getAttribute("src")).toBe(OUT);
+
+        await pressShiftZ();
+        expect(screen.getByText("rescaled to original size · release shift+z")).toBeTruthy();
+        await vi.waitFor(() =>
+            expect(shotImg(container).getAttribute("src")).toBe(RESCALED),
+        );
+        expect(shotImg(container).getAttribute("alt")).toBe(
+            "Upscaled image resized back to original size",
+        );
+
+        await releaseZ();
+        expect(shotImg(container).getAttribute("src")).toBe(OUT);
+        expect(screen.queryByText(/rescaled to original size/)).toBeNull();
+    });
+
+    it("keeps plain z on the original, distinct from the rescale", async () => {
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+
+        await fireEvent.keyDown(window, { key: "z" });
+        expect(shotImg(container).getAttribute("src")).toBe(SRC);
+        expect(screen.getByText("original · release z")).toBeTruthy();
+        await fireEvent.keyUp(window, { key: "z" });
+
+        await pressShiftZ();
+        await vi.waitFor(() =>
+            expect(shotImg(container).getAttribute("src")).toBe(RESCALED),
+        );
+        expect(screen.queryByText("original · release z")).toBeNull();
+        await releaseZ();
+    });
+
+    it("does nothing at ×1, where the output already is the original size", async () => {
+        const { container } = render(ResultGrid, {
+            result: upscaleResult({ upscaleFactor: 1 }),
+        });
+
+        await pressShiftZ();
+
+        expect(shotImg(container).getAttribute("src")).toBe(OUT);
+        expect(screen.queryByText(/rescaled to original size/)).toBeNull();
+        expect(drawImage).not.toHaveBeenCalled();
+    });
+
+    it("generates the rescale once and reuses it on the next press", async () => {
+        const { container } = render(ResultGrid, { result: upscaleResult() });
+
+        await pressShiftZ();
+        await vi.waitFor(() =>
+            expect(shotImg(container).getAttribute("src")).toBe(RESCALED),
+        );
+        await releaseZ();
+        await pressShiftZ();
+        await vi.waitFor(() =>
+            expect(shotImg(container).getAttribute("src")).toBe(RESCALED),
+        );
+
+        expect(drawImage).toHaveBeenCalledTimes(1);
+        await releaseZ();
+    });
+});
+
 describe("ResultGrid · vector", () => {
     const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="6"><path d="M0 0L10 6" fill="#f00"/></svg>';
     const svgHref = (svg) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;

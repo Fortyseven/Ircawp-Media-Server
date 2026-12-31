@@ -6,6 +6,7 @@
 
 <script>
     import { tick } from "svelte";
+    import { rescaleDrawable } from "../lib/resize.js";
     import { speechExtension } from "../lib/audio-options.js";
     import { prepareInlineSvg } from "../lib/svg-inline.js";
     import { stepZoom, zoomLabel } from "../lib/zoom.js";
@@ -13,6 +14,12 @@
     let { result = null } = $props();
 
     let comparing = $state(false);
+    // Shift+Z: show the upscaled image rescaled back to the original size
+    // (the same image "copy original size" puts on the clipboard). The
+    // rescaled data URLs are generated once and cached per result.
+    let showingRescaled = $state(false);
+    let rescaledUrls = $state({});
+    const rescaledInFlight = {};
     let sourceDimensions = $state(null);
     let outputDimensions = $state({});
 
@@ -22,6 +29,11 @@
     const isAudio = $derived(result?.kind === "audio");
     const isUpscale = $derived(result?.kind === "upscale");
     const isVector = $derived(result?.kind === "vector");
+    // At ×1 the output already is the original size, so there is nothing to
+    // resize back to; the button only earns its place above that.
+    const showOriginalSizeCopy = $derived(
+        isUpscale && (result?.upscaleFactor ?? 1) > 1,
+    );
 
     // A new scope for every result, so ids never repeat across consecutive
     // results; the image index separates the images within one result.
@@ -78,6 +90,9 @@
     $effect(() => {
         result;
         comparing = false;
+        showingRescaled = false;
+        rescaledUrls = {};
+        for (const key of Object.keys(rescaledInFlight)) delete rescaledInFlight[key];
         sourceDimensions = null;
         outputDimensions = {};
         videoInfo = null;
@@ -289,6 +304,25 @@
         return canvas;
     }
 
+    // Encode a canvas as a PNG and put it on the clipboard, then report the
+    // copy. Shared by the zoomed-view copy and the original-size copy.
+    async function writeCanvasToClipboard(index, canvas, note) {
+        // The async clipboard only exists on https or localhost.
+        if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
+            throw new Error("clipboard needs https or localhost");
+        }
+        const blob = await new Promise((resolve, reject) =>
+            canvas.toBlob(
+                (b) => (b ? resolve(b) : reject(new Error("encode failed"))),
+                "image/png",
+            ),
+        );
+        await navigator.clipboard.write([
+            new ClipboardItem({ "image/png": blob }),
+        ]);
+        showCopyNote(index, note);
+    }
+
     async function copyView(index) {
         try {
             const source = await drawSource(index);
@@ -296,22 +330,102 @@
                 ? renderView(index, source, zoom[index] != null)
                 : null;
             if (!canvas) throw new Error("nothing to copy");
-            // The async clipboard only exists on https or localhost.
-            if (!navigator.clipboard?.write || typeof ClipboardItem === "undefined") {
-                throw new Error("clipboard needs https or localhost");
-            }
-            const blob = await new Promise((resolve, reject) =>
-                canvas.toBlob(
-                    (b) => (b ? resolve(b) : reject(new Error("encode failed"))),
-                    "image/png",
-                ),
-            );
-            await navigator.clipboard.write([
-                new ClipboardItem({ "image/png": blob }),
-            ]);
-            showCopyNote(index, "copied view");
+            await writeCanvasToClipboard(index, canvas, "copied view");
         } catch (error) {
             showCopyNote(index, `copy failed: ${error.message}`);
+        }
+    }
+
+    function loadImage(dataUrl) {
+        return new Promise((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve(img);
+            img.onerror = () => reject(new Error("could not decode the image"));
+            img.src = dataUrl;
+        });
+    }
+
+    // The size the upscaled image is resized back to: the probed source size
+    // when known, otherwise the output divided by the scale factor (the
+    // backend crops its output to exactly factor × the input, so the two
+    // agree whenever both are known). Null when neither is available.
+    function originalSizeTarget(naturalWidth, naturalHeight) {
+        if (sourceDimensions) return sourceDimensions;
+        const factor = result?.upscaleFactor;
+        if (!factor || factor <= 1 || !naturalWidth || !naturalHeight) return null;
+        return {
+            width: Math.max(1, Math.round(naturalWidth / factor)),
+            height: Math.max(1, Math.round(naturalHeight / factor)),
+        };
+    }
+
+    // Copy the whole upscaled image (never the zoomed or compared view)
+    // downscaled back to the original resolution, so added detail survives
+    // at the size the picture was made at.
+    async function copyAtOriginalSize(index) {
+        try {
+            const img = result.images[index];
+            if (!img?.b64_json) throw new Error("nothing to copy");
+            const drawable = await loadImage(imageUrl(img));
+            const target = originalSizeTarget(
+                drawable.naturalWidth,
+                drawable.naturalHeight,
+            );
+            if (!target) throw new Error("original size unknown");
+            // Stepwise (halving) rescale: a single 4× drawImage aliases;
+            // see lib/resize.js.
+            const canvas = rescaleDrawable(
+                drawable,
+                drawable.naturalWidth,
+                drawable.naturalHeight,
+                target.width,
+                target.height,
+            );
+            await writeCanvasToClipboard(
+                index,
+                canvas,
+                `copied at ${target.width}×${target.height}`,
+            );
+        } catch (error) {
+            showCopyNote(index, `copy failed: ${error.message}`);
+        }
+    }
+
+    // The Shift+Z view: the same stepwise rescale copyAtOriginalSize makes,
+    // as a data URL to swap into the <img> instead of putting on the
+    // clipboard. Cached per image; a new result clears the cache, and a
+    // stale generation for a replaced result is dropped.
+    async function generateRescaled(index) {
+        if (rescaledUrls[index] || rescaledInFlight[index]) return;
+        const snapshot = result;
+        const img = snapshot?.images[index];
+        if (!img?.b64_json) return;
+        rescaledInFlight[index] = true;
+        try {
+            const drawable = await loadImage(imageUrl(img));
+            const target = originalSizeTarget(
+                drawable.naturalWidth,
+                drawable.naturalHeight,
+            );
+            if (!target || result !== snapshot) return;
+            const canvas = rescaleDrawable(
+                drawable,
+                drawable.naturalWidth,
+                drawable.naturalHeight,
+                target.width,
+                target.height,
+            );
+            rescaledUrls[index] = canvas.toDataURL("image/png");
+        } catch {
+            // Keep showing the output; the next Shift+Z retries.
+        } finally {
+            delete rescaledInFlight[index];
+        }
+    }
+
+    function ensureRescaled() {
+        for (let i = 0; i < (result?.images.length ?? 0); i++) {
+            generateRescaled(i);
         }
     }
 
@@ -365,9 +479,22 @@
         if (event.target instanceof HTMLTextAreaElement) return;
         if (event.ctrlKey || event.metaKey || event.altKey) return;
 
-        if (event.key.toLowerCase() === "z" && sourceImage) {
-            event.preventDefault();
-            comparing = true;
+        if (event.key.toLowerCase() === "z") {
+            if (event.shiftKey) {
+                if (!showOriginalSizeCopy) return;
+                event.preventDefault();
+                if (!showingRescaled) {
+                    showingRescaled = true;
+                    comparing = false;
+                    ensureRescaled();
+                }
+                return;
+            }
+            if (sourceImage) {
+                event.preventDefault();
+                comparing = true;
+                showingRescaled = false;
+            }
         }
     }
 
@@ -384,11 +511,15 @@
             spaceHeld = false;
         }
         if (event.key === "Control") zoomArmed = false;
-        if (event.key.toLowerCase() === "z") comparing = false;
+        if (event.key.toLowerCase() === "z") {
+            comparing = false;
+            showingRescaled = false;
+        }
     }
 
     function releaseKeys() {
         comparing = false;
+        showingRescaled = false;
         zoomArmed = false;
         spaceHeld = false;
         altHeld = false;
@@ -436,7 +567,7 @@
     // out; zooming out far enough lands back on fit. The point under the
     // pointer stays under the pointer.
     async function handleZoomClick(index, event) {
-        if (!zoomArmed || comparing) return;
+        if (!zoomArmed || comparing || showingRescaled) return;
         const img = event.currentTarget;
         const viewport = img.parentElement;
         const dims = dimsOf(index);
@@ -705,7 +836,7 @@
                 >
                     <!-- Zoom and pan are pointer conveniences gated on held
                          keys; the picture itself is not a control. -->
-                    {#if inline && !(comparing && sourceImage)}
+                    {#if inline && !(comparing && sourceImage) && !showingRescaled}
                         <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
                         <div
                             class="inline-svg"
@@ -735,21 +866,29 @@
                         class:panning={panning?.index === i}
                         src={comparing && sourceImage
                             ? sourceImage
-                            : imageUrl(img)}
+                            : showingRescaled && rescaledUrls[i]
+                                ? rescaledUrls[i]
+                                : imageUrl(img)}
                         alt={comparing
                             ? "Original input image"
-                            : result.prompt || result.model}
+                            : showingRescaled
+                                ? "Upscaled image resized back to original size"
+                                : result.prompt || result.model}
                         style={zoomStyle(i) ??
-                            (comparing ? comparisonStyle(i) : undefined)}
+                            (comparing || showingRescaled
+                                ? comparisonStyle(i)
+                                : undefined)}
                         onpointerdown={(event) => handlePointerDown(i, event)}
                         onpointermove={handlePointerMove}
                         onpointerup={handlePointerUp}
                         onpointercancel={handlePointerUp}
                         onclick={(event) => handleZoomClick(i, event)}
                         onload={(event) => {
+                            // The rescaled view's natural size is the target,
+                            // not the output's: leave outputDimensions alone.
                             if (comparing) {
                                 saveSourceDimensions(event);
-                            } else {
+                            } else if (!showingRescaled) {
                                 saveOutputDimensions(i, event);
                             }
                         }}
@@ -760,6 +899,10 @@
                     {#if comparing}
                         <span class="comparison-label"
                             >original · release z</span
+                        >
+                    {:else if showingRescaled}
+                        <span class="comparison-label"
+                            >rescaled to original size · release shift+z</span
                         >
                     {:else if zoom[i] != null}
                         <span class="zoom-label">{zoomLabel(zoom[i])}</span>
@@ -787,6 +930,21 @@
                         >
                             copy
                         </button>
+                        {#if showOriginalSizeCopy}
+                            <button
+                                type="button"
+                                class="dl"
+                                title={sourceDimensions
+                                    ? `copy the upscaled image resized back to ${sourceDimensions.width}×${sourceDimensions.height}`
+                                    : "copy the upscaled image resized back to its original size"}
+                                onclick={(event) => {
+                                    event.currentTarget.blur();
+                                    copyAtOriginalSize(i);
+                                }}
+                            >
+                                copy original size
+                            </button>
+                        {/if}
                         {#if img.svg}
                             <a
                                 class="dl"
@@ -813,7 +971,8 @@
     {#if !isVideo && !isAudio}
         <p class="comparison-hint mono">
             ctrl+space click to zoom · +alt to zoom out · space drag to pan · ctrl+c copy zoomed view{#if sourceImage}
-                · hold z to compare original{/if}
+                · hold z to compare original{/if}{#if showOriginalSizeCopy}
+                · hold shift+z to compare the 1× rescale{/if}
         </p>
     {/if}
 
